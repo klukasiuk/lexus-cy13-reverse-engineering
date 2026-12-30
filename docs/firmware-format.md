@@ -105,7 +105,9 @@ The analyzer writes `component_prefixes.json` with absolute file offsets and raw
 | BootSig | 2 x 12 | 36 | 52 |
 | Remaining eight | None | 12 | Stored size minus 12 |
 
-Each 12-byte record contains three little-endian words. The first two describe a component-relative start and length. The resulting segments cover the payload without gaps or overlaps. The third word remains **unknown**. The component-relative start and size are **confirmed** by contiguous coverage in this sample.
+Each 12-byte record contains three little-endian words. The first two describe a component-relative start and length. The resulting segments cover the payload without gaps or overlaps. The component-relative start and size are **confirmed** by contiguous coverage in this sample.
+
+The third word is **not an integrity check**. Across all six segment records in `SH Base`, `Boot` and `BootSig` it matches neither CRC32 variant (`zlib.crc32` and `crc32 ^ 0xFFFFFFFF`) nor Adler32, byte sum or segment length computed over the segment bytes. Its values are round and mostly `0x10000`-aligned (`SH Base` `0x100000`; `Boot` `0x10000`, `0x80000`, `0xA0000`; `BootSig` `0x3FFE0`, `0x7F0000`), which is **inferred** to be a load or flash-target address rather than a checksum. This interpretation rests on one sample; confirm it against another version before relying on it.
 
 Each middleware record has a leading byte of **unknown** purpose (always zero) and a **confirmed** ASCII path beginning with `./` followed by zero fill. Their purpose is unknown. The 19 paths differ from the four TAR entries. The GZIP stream starts at absolute offset `0xDF181`. Its archive contains three directories and `./opt/ftl/boot/RTFM_SH4A_MA100_2nd.bin`. The analyzer retains both the original component and the decoded TAR.
 
@@ -140,6 +142,35 @@ Run `python kwi_analyzer/kwi_analyzer.py` and inspect the OS component's `unveri
 ## Kernel integrity
 
 `./boot/uImage_T_LDA_EU_1M` is a legacy U-Boot uImage stored in the Kernel archive. Its header name is `Linux-2.6.35.7`, timestamp is `2016-05-30 22:32:31 UTC`, and declared payload is 1,841,092 bytes. Both the header and payload CRC32 match. These checks are not a digital signature or proof of authenticity.
+
+## Boot environment
+
+The `Boot` component embeds a U-Boot default environment: a block of NUL-separated `KEY=VALUE` pairs. The strings are **confirmed** by direct read; the interpretations are **inferred**. The block is preceded by a pointer table and an `FF FF FF FF` marker rather than the `CRC32`-prefixed framing of a writable environment partition, so it appears to be the image's compiled-in `default_environment` and carries no environment CRC to validate here.
+
+Selected entries:
+
+| Key | Value | Observation |
+| --- | --- | --- |
+| `bootcmd` | `run sd_boot` | default boot path |
+| `bootdelay` | `0` | no autoboot delay |
+| `baudrate` | `115200` | |
+| `con` | `console=ttyUSB0,115200 console=ttySC2,115200` | `ttySC2` is an SH SCIF serial port |
+| `ddr` | `mem=512M` | 512 MiB system RAM (inferred) |
+| `bootfile` | `uImage_T_LDA_EU_1M` | matches the uImage named in the Kernel archive |
+| `sd_lboot` | `… ext2load ${uimg_dev} 44007fc0 /boot/uImage_T_LDA_EU_1M; bootm` | kernel load address `0x44007FC0` |
+| `root_nt` | `root=/dev/nfs rw nfsroot=10.0.2.2:/usr/local/export` | NFS root |
+| `root_emmc` | `root=${root_dev} rootfstype=ext3 ro rootwait` | eMMC / ext3 root |
+| `root_cramfs` | `root=/dev/null rootflags=physaddr=0x00400000` | cramfs at physical `0x00400000` |
+| `single_user` | `run init1; run sd_boot` | `init1` appends ` 1 no_qboot` → runlevel 1 |
+| `network` | `run init2; run sd_boot` | appends ` 2 … ip=${ipaddr}` |
+| `nfs_apl` | `run init4; run sd_boot` | NFS-mounted `./opt` via `opt_nfs_target` |
+| `ipaddr` / `serverip` | `10.0.2.15` / `10.0.2.2` | QEMU default networking; suggests an emulator or bench workflow |
+
+Other referenced load addresses include `0x00100000` (NOR `bootm`), `0x42000000` (`u-boot-emmc.bin`), `0x44000000` and `0x46000000` (initrd copy) and `0x43500000` (`tp_boot = go`).
+
+No valid U-Boot `uImage` header is present in the raw KWI. The kernel uImage named above is stored compressed inside the Kernel archive, so its magic is not visible at the container level. These strings describe boot options the environment can select; which path a production unit uses, and whether the serial console or single-user mode is reachable, remain **unverified** without hardware.
+
+Run `python kwi_analyzer/kwi_analyzer.py`. The analyzer records the full pair list under the Boot component's `boot_environment` in `report.json` and writes a companion `analysis/boot_environment.json`. It reads values only; it does not resolve `${var}` references or execute commands.
 
 ## Reproduction
 

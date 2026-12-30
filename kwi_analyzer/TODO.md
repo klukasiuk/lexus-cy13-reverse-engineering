@@ -20,7 +20,7 @@ Keep `python kwi_analyzer/kwi_analyzer.py` as the single command for processing 
 - [ ] Verify whether the prefix record count occupies one or two bytes.
 - [ ] Identify the apparent 16-bit field at prefix offset `+0x02`.
 - [ ] Check whether prefix offset `+0x04` indicates GZIP compression across versions.
-- [ ] Identify the third 32-bit word in each segment record.
+- [ ] Identify the third 32-bit word in each segment record. Checksum hypothesis ruled out (both CRC variants, Adler32, sum, length); values look like load/flash addresses. Confirm against another sample.
 - [ ] Determine how the 19 middleware paths relate to the four TAR entries.
 - [x] Locate both [OS archive alignment shifts](../docs/firmware-format.md#where-alignment-changes) and check nested GZIP streams.
 - [ ] Compare the OS CRC failure and 32-byte size mismatch with an independent copy.

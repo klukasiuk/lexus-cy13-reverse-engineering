@@ -31,11 +31,15 @@ if __package__:
     from .startup_analyzer import StartupAnalyzer
     from .mra_analyzer import analyze_mra
     from .elf_analyzer import ElfAnalyzer, MAX_ELF_BYTES
+    from .update_analyzer import UpdateAnalyzer
+    from .boot_analyzer import scan_boot_environment
 else:
     from filesystem_analyzer import Inventory
     from startup_analyzer import StartupAnalyzer
     from mra_analyzer import analyze_mra
     from elf_analyzer import ElfAnalyzer, MAX_ELF_BYTES
+    from update_analyzer import UpdateAnalyzer
+    from boot_analyzer import scan_boot_environment
 
 VERSION = '0.1.0'
 # Byte offsets in the observed CY13 sample. The header uses big-endian
@@ -553,14 +557,23 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
     return result
 
 
-def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int,
-                      folder: Path, startup: StartupAnalyzer, elf: ElfAnalyzer) -> Record:
+def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int, folder: Path,
+                      startup: StartupAnalyzer, elf: ElfAnalyzer, update: UpdateAnalyzer) -> Record:
+    # Share the recovered ELF bytes with both the ELF and the update observers.
+    def elf_observer(entry: Record, elf_data: bytes) -> None:
+        elf.observe(entry, elf_data)
+        update.observe(entry, elf_data)
+
     start = row['offset']
     end = start + row['stored_size']
     prefix = analyze_prefix(data, row)
     component = dict(row, hashes=hashes(data, start, end),
                      entropy_sample=entropy(data, start, end), kind='opaque',
                      prefix_length_12_hex=data[start:start + PREFIX_SIZE].hex(), prefix=prefix)
+    if row['name'] == 'Boot':
+        environment = scan_boot_environment(data[start:end], start)
+        if environment is not None:
+            component['boot_environment'] = environment
     if not prefix['matches_sample_layout']:
         return component
     payload_start = prefix['payload_offset']
@@ -571,12 +584,12 @@ def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int
         integrity = 'gzip_valid' if valid else 'unverified'
         path = folder / f"{row['index']:02d}_{integrity}_inventory.jsonl"
         if valid:
-            with Inventory(path, row['name'], integrity, startup.observe, elf.observe) as inventory:
+            with Inventory(path, row['name'], integrity, startup.observe, elf_observer) as inventory:
                 component['tar'] = inspect_tar(decoded, inventory=inventory)
         elif (row['name'] == 'Operating System' and 'crc_ok' in component['gzip']
               and component['gzip']['decompressed_size']):
             # Only inspect streams that reached a trailer. Never treat these as verified exports.
-            with Inventory(path, row['name'], integrity, startup.observe, elf.observe) as inventory:
+            with Inventory(path, row['name'], integrity, startup.observe, elf_observer) as inventory:
                 component['unverified_tar_scan'] = inspect_damaged_tar(decoded, inventory)
         else:
             return component
@@ -630,10 +643,11 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
                         'row_count': len(COMPONENT_NAMES), 'validated_contiguous_ranges': True}
     startup = StartupAnalyzer()
     elf = ElfAnalyzer()
+    update = UpdateAnalyzer()
     for row in profile['components']:
         # Keep small outputs in memory and spill larger ones to disk until validated.
         with tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as decoded:
-            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf)
+            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf, update)
             component['extracted_file'] = export_component(data, component, decoded, extract_dir)
             if row['name'] == 'GUI' and component.get('tar', {}).get('status') == 'parsed':
                 mra = analyze_mra(decoded, analysis_dir / 'mra')
@@ -655,6 +669,9 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
         report['components'].append(component)
     startup.write(analysis_dir)
     elf.write(analysis_dir)
+    update.write(analysis_dir)
+    report['reprogramming'] = {'confidence': 'candidate', 'file': 'reprogramming.json',
+                               'binaries': sorted(update.findings)}
     return report
 
 
@@ -683,6 +700,11 @@ def summary(report: Record) -> str:
         if 'mra' in component:
             mra = component['mra']
             lines.append(f"GUI: {mra['exported']} resources from {mra['archives']} MRA archives")
+        if 'boot_environment' in component:
+            lines.append(f"Boot: {component['boot_environment']['count']} U-Boot environment entries (candidate)")
+    reprogramming = report.get('reprogramming', {}).get('binaries', [])
+    if reprogramming:
+        lines.append(f"Reprogramming: update indicators in {len(reprogramming)} binaries (candidate)")
     for warning in report['warnings']:
         lines.append('NOTE: ' + warning)
     return '\n'.join(lines) + '\n'
@@ -704,6 +726,10 @@ def write_reports(folder: Path, report: Record) -> None:
                 for component in report['components']}
     (folder / 'component_prefixes.json').write_text(
         json.dumps(prefixes, indent=2) + '\n', encoding='utf-8')
+    boot = next((component for component in report['components'] if component['name'] == 'Boot'), None)
+    if boot and 'boot_environment' in boot:
+        (folder / 'boot_environment.json').write_text(
+            json.dumps(boot['boot_environment'], indent=2) + '\n', encoding='utf-8')
     text = summary(report)
     (folder / 'summary.txt').write_text(text, encoding='utf-8')
     print(text, end='')

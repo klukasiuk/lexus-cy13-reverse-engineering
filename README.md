@@ -104,6 +104,12 @@ Playback latency, display ownership and audio routing still need hardware tests.
 
 See [SSH and networking](docs/ssh-and-networking.md) and [kernel drivers](docs/kernel-drivers.md).
 
+## Firmware update
+
+The resident updater is `PROC_REPRO`. It locates a `.kwi` image on CD, SD or eMMC, parses a per-module offset/size table, checks a checksum and an RSA-PSS signature (in `libsecurity.so`), then erases and writes flash with A/B rootfs banking. The analyzer records this evidence in `analysis/reprogramming.json`.
+
+See [firmware update](docs/firmware-update.md). Signature coverage and `BootSig`'s role remain unverified.
+
 ## Apple integration / CarPlay feasibility
 
 The firmware includes iPod support, `KdvIpdCt.ko` and `libipd_ct.so`. These files alone cannot confirm CarPlay compatibility.

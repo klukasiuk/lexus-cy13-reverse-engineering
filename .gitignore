@@ -1,2 +1,3 @@
 *.kwi
-/kwi_output/
+kwi_output/
+scratchpad/

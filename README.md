@@ -25,7 +25,7 @@ The supplied update notes describe Display Audio configurations without Mark Lev
 
 ## KWI container
 
-Unlike the later RedBend package investigated separately, this sample exposes a readable component table. The table at `0x15F5` contains twelve pairs of little-endian 32-bit values (stored length, payload-relative offset). Component data begins at `0x16E5`. These offsets have been checked against the actual block boundaries of **this sample only**.
+This sample exposes a readable component table. The table at `0x15F5` contains twelve pairs of little-endian 32-bit values (stored length, payload-relative offset). Component data begins at `0x16E5`. These offsets have been checked against the actual block boundaries of **this sample only**.
 
 | Component | Stored bytes | Observation |
 | --- | ---: | --- |
@@ -119,7 +119,3 @@ Tooling direction: Python for host-side analysis and tests; C/C++ for target-sid
 - [BMW NBT CarPlay / Android Auto community project](https://github.com/valinet/nbt-aacp) — comparative reference only.
 - [KarpelesLab/kwi](https://github.com/KarpelesLab/kwi) — separate Panasonic/Aisin KWI research; compatibility with this sample is not established.
 - [Denso Toyota/Lexus open-source software disclosures](https://www.denso.com/global/en/opensource/ivi/toyota/navi_2013model/) — source packages for some period systems, not confirmed to match this sample.
-
-## Scope and contributions
-
-Independent, unaffiliated research. Lexus, Toyota and Apple trademarks belong to their respective owners. Keep research read-only where possible, use a spare isolated unit, and preserve a safe recovery path. Do not upload proprietary firmware, keys or credentials, or test experimental software on a vehicle in motion. Reports should include the exact model ID, firmware version, hardware revision, and whether an observation is from static analysis or an actual test. Prefer reproducible evidence over guesses.

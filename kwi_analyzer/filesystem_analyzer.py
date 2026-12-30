@@ -9,14 +9,15 @@ from tarfile import TarInfo
 class Inventory:
     """Write one JSON object per entry, keeping component boundaries intact."""
 
-    def __init__(self, path: Path, component: str, integrity: str, observer=None):
+    def __init__(self, path: Path, component: str, integrity: str, observer=None, elf_observer=None):
+        self.elf_observer = elf_observer
         self.observer = observer
         self.path = path
         self.component = component
         self.integrity = integrity
         self.count = 0
 
-    def add(self, member: TarInfo, offset: int, preview: bytes = b'') -> None:
+    def add(self, member: TarInfo, offset: int, preview: bytes = b'', elf_data: bytes | None = None) -> None:
         path = PurePosixPath(member.name)
         name = path.name
         location = '/' + str(path).lstrip('/')
@@ -53,6 +54,8 @@ class Inventory:
             entry['sysv_start_pattern'] = b'/S*' in preview and b'$i start' in preview
         if 'startup' in categories and re.search(rb'\bsshd\b', preview):
             entry['mentions_sshd'] = True
+        if self.elf_observer and 'ELF' in categories:
+            self.elf_observer(entry, elf_data or b'')
         if self.observer:
             self.observer(entry, preview)
         self.stream.write(json.dumps(entry) + '\n')

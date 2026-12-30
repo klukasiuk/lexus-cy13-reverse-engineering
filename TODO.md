@@ -25,7 +25,7 @@ See the [analyzer checklist](kwi_analyzer/TODO.md) for implementation details.
 ## Long-term KWI research
 
 - [ ] Reconstruct the filesystem directory structure.
-- [ ] Map ELF executables and their shared library dependencies.
+- [x] Map ELF executables and their shared library dependencies.
 - [ ] Trace the boot sequence and application startup order.
 - [ ] Document how processes communicate (IPC).
 - [ ] Reverse engineer the MUI and MRA resource formats.

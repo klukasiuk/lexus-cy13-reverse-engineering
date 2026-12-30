@@ -20,6 +20,8 @@ The analyzer leaves the firmware unchanged and creates a new folder for each run
 kwi_output/<firmware>_<timestamp>/
 |-- extracted/                 Component binaries and decoded archives
 \-- analysis/
+    |-- mra/                   GUI resources and MUI references
+    |-- elf/                   ELF metadata, dependencies and process references
     |-- startup_sequence.md
     |-- startup_scripts.json
     |-- service_dependencies.json
@@ -79,9 +81,9 @@ Both kernel CRCs match. Eight of nine GZIP streams pass validation.
 - `PROC_HMI` links to EGL, OpenGL ES 1.x and OpenVG.
 - The firmware includes UIEvolution's UIEngine. Its role in the main UI is unclear.
 - 266 of 267 MUI screen files suggest an 800 x 480 display.
-- 59 MRA archives contain 5,723 resources, including 4,944 PNG images.
+- 59 [MRA archives](docs/gui-resources.md) contain 4,944 PNGs, 734 MCA, 25 MCM and 20 MCT files.
 
-See [system processes](docs/system-processes.md) and [shared libraries](docs/shared-libraries.md).
+See the [startup sequence](docs/startup-sequence.md), [system processes](docs/system-processes.md) and [shared libraries](docs/shared-libraries.md).
 
 ## Media pipeline
 

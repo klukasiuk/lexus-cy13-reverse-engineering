@@ -39,9 +39,31 @@ Confirmed via the `DT_NEEDED` entries of locally recovered ELF files (selected, 
 
 ELF dependencies establish declared linkage; they do not prove a function is called at runtime. The `ftl` directory name is retained as observed; its expansion or architectural meaning has not been established.
 
+## Process management and IPC
+
+The Audio archive contains five ARM EABI5 executables of particular interest. All use `/lib/ld-linux.so.3`. None has a GNU build ID section, debug sections, a debug link or a full symbol table.
+
+| Executable | Direct dependencies | Dynamic imports | Dynamic exports |
+| --- | ---: | ---: | ---: |
+| `PROC_SYSTEM` | 37 | 446 | 51 |
+| `PROC_HMI` | 31 | 308 | 162 |
+| `PROC_DISPLAY` | 70 | 666 | 249 |
+| `PROC_AUDIO` | 27 | 184 | 13 |
+| `PROC_MMP` | 41 | 428 | 15 |
+
+`PROC_SYSTEM` imports `system` and `wait`. It links to `libipas_sysp.so`, which imports `fork` and `execv`. The library exports 158 names imported by `PROC_SYSTEM`, including `fs_prc_Init`, `fs_ipc_Init` and `fs_msg_Init`. The names suggest a role in process management. Runtime bindings and call order remain unknown.
+
+Both `PROC_SYSTEM` and `PROC_DISPLAY` import POSIX message queue functions including `mq_open`, `mq_send` and `mq_receive`. This does not establish that they share a queue. Neither `PROC_SYSTEM` nor `libipas_sysp.so` contains a literal `PROC_HMI` reference.
+
 ## Reproduction and open questions
 
-For independently obtained authorized copies, list the local component TAR members and inspect ELF metadata using `readelf -h`, `readelf -l` and `readelf -d`. This is static analysis and does not execute target binaries. Determine process lifecycle, service ownership, IPC contracts and runtime dependencies separately on an authorized bench unit. No proprietary executable files are included here.
+Run `python kwi_analyzer/kwi_analyzer.py`. The sample yielded 1,470 ELF entries, including 817 from the unverified OS archive. The four reports under `analysis/elf/` retain each entry's component and integrity label.
+
+- `executables.json` and `libraries.json` contain architecture, ABI, interpreter, build ID, debug metadata and dynamic symbols.
+- `dependencies.json` lists direct dependencies, other ELF objects and parse errors. The parser needs section tables and reads up to 16 MiB per file.
+- `process_references.json` lists literal process names, selected process and IPC imports, and candidate symbol providers for `PROC_*` applications.
+
+The analyzer matches symbol names without resolving versions or runtime search paths. It does not execute firmware code.
 
 ## Startup sequence
 
@@ -55,4 +77,4 @@ The recovered OS suggests an Upstart and SysV boot sequence. Its GZIP integrity 
 
 The scripts do not establish which process launches `PROC_HMI`. The kernel's actual init selection, runtime mounts and running services remain unverified.
 
-See `analysis/startup_sequence.md` for the inferred order. The JSON reports list script metadata, event and command references, and static mount declarations. They omit dynamic shell expansion and mount options.
+See the [startup sequence snapshot](startup-sequence.md) for the inferred order. The JSON reports list script metadata, event and command references, and static mount declarations. They omit dynamic shell expansion and mount options.

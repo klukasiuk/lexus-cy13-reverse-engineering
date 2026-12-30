@@ -36,8 +36,16 @@ Record the evidence in the [format notes](../docs/firmware-format.md) and remove
 - [ ] Extract TAR files within each component folder, enforce size and entry limits, and skip unsafe or conflicting paths.
 - [ ] Record original and exported paths, sizes, hashes, validation results and reasons for skipped entries.
 
+## GUI resources
+
+- [x] Extract and inventory [MRA resources](../docs/gui-resources.md) and group identical payloads.
+- [x] Match length-prefixed MUI filenames to MRA entries.
+- [ ] Determine how screens select between different payloads with the same name.
+- [ ] Investigate missing filenames and names containing `#`.
+- [ ] Decode MCA, MCM and MCT structures.
+
 ## Long-term firmware analysis
 
-- [ ] Identify ELF architecture, byte order, interpreter, build ID, symbols and [shared library dependencies](../docs/shared-libraries.md).
+- [x] Identify ELF architecture, byte order, interpreter, build ID, symbols and [shared library dependencies](../docs/shared-libraries.md).
 - [ ] List startup scripts, executables, kernel modules, configuration files and UI resources by component.
 - [ ] Compare components and files across firmware versions and flag incomplete inventories before reporting removals.

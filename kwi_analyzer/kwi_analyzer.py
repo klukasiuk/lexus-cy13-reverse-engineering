@@ -29,9 +29,13 @@ import zlib
 if __package__:
     from .filesystem_analyzer import Inventory
     from .startup_analyzer import StartupAnalyzer
+    from .mra_analyzer import analyze_mra
+    from .elf_analyzer import ElfAnalyzer, MAX_ELF_BYTES
 else:
     from filesystem_analyzer import Inventory
     from startup_analyzer import StartupAnalyzer
+    from mra_analyzer import analyze_mra
+    from elf_analyzer import ElfAnalyzer, MAX_ELF_BYTES
 
 VERSION = '0.1.0'
 # Byte offsets in the observed CY13 sample. The header uses big-endian
@@ -402,7 +406,10 @@ def inspect_tar(decoded_stream: BinaryIO, max_entries: int = MAX_TAR_ENTRIES, *,
                 with member_stream:
                     preview = member_stream.read(CHUNK_BYTES)
                     if inventory:
-                        inventory.add(member, member.offset, preview)
+                        elf_data = None
+                        if preview.startswith(MAGICS['ELF']) and member.size <= MAX_ELF_BYTES:
+                            elf_data = preview + member_stream.read(member.size - len(preview))
+                        inventory.add(member, member.offset, preview, elf_data)
                     magic = preview[:len(MAGICS['ELF'])]
                     if magic == MAGICS['ELF']:
                         result['elf_files'] += 1
@@ -511,7 +518,11 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
             # Padding is relative to each header, even after alignment changes.
             padded_end = end + (-member.size % block_size)
             if inventory:
-                inventory.add(member, offset, archive[start:min(end, start + CHUNK_BYTES)])
+                preview = archive[start:min(end, start + CHUNK_BYTES)]
+                elf_data = None
+                if member.isfile() and preview.startswith(MAGICS['ELF']) and member.size <= MAX_ELF_BYTES:
+                    elf_data = archive[start:end]
+                inventory.add(member, offset, preview, elf_data)
             alignments[offset % block_size] += 1
             if previous and previous['expected_next'] != offset:
                 delta = offset - previous['expected_next']
@@ -543,7 +554,7 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
 
 
 def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int,
-                      folder: Path, startup: StartupAnalyzer) -> Record:
+                      folder: Path, startup: StartupAnalyzer, elf: ElfAnalyzer) -> Record:
     start = row['offset']
     end = start + row['stored_size']
     prefix = analyze_prefix(data, row)
@@ -560,12 +571,12 @@ def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int
         integrity = 'gzip_valid' if valid else 'unverified'
         path = folder / f"{row['index']:02d}_{integrity}_inventory.jsonl"
         if valid:
-            with Inventory(path, row['name'], integrity, startup.observe) as inventory:
+            with Inventory(path, row['name'], integrity, startup.observe, elf.observe) as inventory:
                 component['tar'] = inspect_tar(decoded, inventory=inventory)
         elif (row['name'] == 'Operating System' and 'crc_ok' in component['gzip']
               and component['gzip']['decompressed_size']):
             # Only inspect streams that reached a trailer. Never treat these as verified exports.
-            with Inventory(path, row['name'], integrity, startup.observe) as inventory:
+            with Inventory(path, row['name'], integrity, startup.observe, elf.observe) as inventory:
                 component['unverified_tar_scan'] = inspect_damaged_tar(decoded, inventory)
         else:
             return component
@@ -618,11 +629,16 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     report['layout'] = {'metadata_offset': METADATA_OFFSET, 'table_offset': TABLE_OFFSET, 'payload_offset': PAYLOAD_OFFSET,
                         'row_count': len(COMPONENT_NAMES), 'validated_contiguous_ranges': True}
     startup = StartupAnalyzer()
+    elf = ElfAnalyzer()
     for row in profile['components']:
         # Keep small outputs in memory and spill larger ones to disk until validated.
         with tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as decoded:
-            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup)
+            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf)
             component['extracted_file'] = export_component(data, component, decoded, extract_dir)
+            if row['name'] == 'GUI' and component.get('tar', {}).get('status') == 'parsed':
+                mra = analyze_mra(decoded, analysis_dir / 'mra')
+                component['mra'] = mra
+                report['warnings'].extend(f"GUI: {item['archive']}: {item['error']}" for item in mra['errors'])
         # Keep links relative to report.json so the whole run can be moved.
         for key in ('extracted_file', 'original_file'):
             if key in component:
@@ -638,6 +654,7 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
                 f"{component['name']}: {gzip_info['status']} gzip; saved original bytes")
         report['components'].append(component)
     startup.write(analysis_dir)
+    elf.write(analysis_dir)
     return report
 
 
@@ -662,6 +679,10 @@ def summary(report: Record) -> str:
         for name, hits in report['signature_hits_unverified'].items():
             offsets = ', '.join(hex(offset) for offset in hits['offsets'])
             lines.append(f"  {name}: {offsets}" + (' ...' if hits['more'] else ''))
+    for component in report['components']:
+        if 'mra' in component:
+            mra = component['mra']
+            lines.append(f"GUI: {mra['exported']} resources from {mra['archives']} MRA archives")
     for warning in report['warnings']:
         lines.append('NOTE: ' + warning)
     return '\n'.join(lines) + '\n'

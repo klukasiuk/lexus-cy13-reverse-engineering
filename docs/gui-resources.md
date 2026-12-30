@@ -36,3 +36,24 @@ The scan found length-prefixed filenames in 265 of 267 MUI files. Each screen an
 | No matching entry | 411 |
 
 A missing match means the literal name was absent from the MRA inventory. A matching name alone cannot establish which variant the UI loads. The scan does not interpret layout or rendering instructions.
+
+## MUI screen layouts
+
+The same run writes `analysis/mui/screens.json` and `analysis/mui/statistics.json`. All 267 files have a readable length-prefixed ASCII identifier at offset 56. Of those, 258 match the filename stem. The two little-endian 32-bit values at offsets 20 and 24 suggest a canvas of 800 x 480 in 266 files and 1024 x 1024 in `Text01.mui`.
+
+The analyzer found 15,411 candidate bitmap records. Another 182 PNG filename occurrences did not fit this layout. These counts include repeated filenames within a screen.
+
+| Byte position | Candidate interpretation |
+| --- | --- |
+| Filename start minus 32 and 28 | Signed 32-bit X and Y following a length-prefixed label |
+| Filename start minus 8 | 32-bit tag equal to 6 |
+| Filename start minus 4 | 32-bit filename length |
+| Filename end plus 20 | Two 32-bit dimensions (`size32`) |
+| Filename end plus 28 | Two 32-bit values equal to 2 and 5 |
+| Filename end plus 52 | Two 16-bit dimensions (`size16`) |
+
+All positions use little-endian values. Filename end means the first byte after the name. Resource IDs refer to `analysis/mra/resources.json`. The two match lists retain every same-name PNG with matching dimensions.
+
+Of 14,833 records with filename matches, 11,948 match PNG dimensions using `size32` and 10,828 using `size16`. These sets overlap. Differences may reflect cropping or scaling.
+
+Of 514 records with an 800 x 480 packed size, 502 have coordinates (-400, 240). This suggests a centered origin with positive Y upward. Parent transforms, anchors and draw order remain unknown.

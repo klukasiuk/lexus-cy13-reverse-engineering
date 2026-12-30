@@ -20,6 +20,7 @@ The analyzer leaves the firmware unchanged and creates a new folder for each run
 kwi_output/<firmware>_<timestamp>/
 |-- extracted/                 Component binaries and decoded archives
 \-- analysis/
+    |-- mui/                   Screen metadata and candidate bitmap layouts
     |-- mra/                   GUI resources and MUI references
     |-- elf/                   ELF metadata, dependencies and process references
     |-- startup_sequence.md

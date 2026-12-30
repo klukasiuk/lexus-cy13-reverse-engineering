@@ -40,6 +40,9 @@ Record the evidence in the [format notes](../docs/firmware-format.md) and remove
 
 - [x] Extract and inventory [MRA resources](../docs/gui-resources.md) and group identical payloads.
 - [x] Match length-prefixed MUI filenames to MRA entries.
+- [x] Map candidate MUI bitmap records and compare both size pairs with PNG dimensions.
+- [ ] Verify the coordinate origin, parent transforms, scaling and draw order.
+- [ ] Investigate PNG references outside the candidate bitmap layout.
 - [ ] Determine how screens select between different payloads with the same name.
 - [ ] Investigate missing filenames and names containing `#`.
 - [ ] Decode MCA, MCM and MCT structures.

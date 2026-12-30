@@ -9,6 +9,11 @@ import tarfile
 from typing import BinaryIO, Iterator
 import zlib
 
+if __package__:
+    from .mui_analyzer import inspect_screen, write_layouts
+else:
+    from mui_analyzer import inspect_screen, write_layouts
+
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 WORD = struct.Struct('<I')
 MAX_ARCHIVE = 64 * 1024 * 1024
@@ -118,6 +123,7 @@ def analyze_mra(decoded: BinaryIO, folder: Path) -> dict:
     by_hash = defaultdict(list)
     by_name = defaultdict(list)
     screens = []
+    layouts = []
     with tarfile.open(fileobj=decoded, mode='r:') as archive:
         for member in archive:
             path = PurePosixPath(member.name)
@@ -130,7 +136,9 @@ def analyze_mra(decoded: BinaryIO, folder: Path) -> dict:
                 with archive.extractfile(member) as stream:
                     data = stream.read(MAX_ARCHIVE + 1)
                 if suffix == '.mui':
-                    screens.append(dict(path=member.name, names=mui_names(data)))
+                    names = mui_names(data)
+                    screens.append(dict(path=member.name, names=names))
+                    layouts.append(inspect_screen(member.name, data, names))
                     continue
                 relative = path.relative_to('opt/ftl/gui')
                 directory = output.joinpath(*(safe_part(part) for part in relative.with_suffix('').parts))
@@ -187,4 +195,5 @@ def analyze_mra(decoded: BinaryIO, folder: Path) -> dict:
         with (folder / (name + '.json')).open('x', encoding='utf8') as report:
             json.dump(records, report, indent=2)
             report.write('\n')
+    write_layouts(folder.parent / 'mui', layouts, by_name, entries)
     return stats

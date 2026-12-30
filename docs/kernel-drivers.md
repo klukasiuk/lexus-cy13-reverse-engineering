@@ -1,6 +1,6 @@
 # Identified kernel drivers
 
-[Documentation index](README.md) · [SSH and networking](ssh-and-networking.md)
+[Project overview](../README.md) · [SSH and networking](ssh-and-networking.md)
 
 The following modules were located in GZIP-valid Device Driver and Audio archives. Presence on the update medium is confirmed; loading on real hardware is not.
 

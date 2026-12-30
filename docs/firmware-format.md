@@ -1,6 +1,6 @@
 # CY13 KWI container (observed variant)
 
-[Documentation index](README.md)
+[Project overview](../README.md)
 
 This is a reverse-engineered layout for one sample, not the official KWI specification. Other KWI files may have entirely different layouts.
 

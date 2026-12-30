@@ -4,7 +4,7 @@
 The CY13 profile is inferred from one firmware sample, not a published KWI
 specification. Unknown variants get a generic scan, not guessed components.
 Run without arguments for all KWI files in kwi_source, or supply one file.
-Each run writes report.json, summary.txt, header_map.txt, component_prefixes.json and components under kwi_output.
+Reports, components and per-archive filesystem inventories go under kwi_output.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import mmap
+import os
 from pathlib import Path
 import re
 import shutil
@@ -24,6 +25,13 @@ import tarfile
 import tempfile
 from typing import Any, BinaryIO, Iterator
 import zlib
+
+if __package__:
+    from .filesystem_analyzer import Inventory
+    from .startup_analyzer import StartupAnalyzer
+else:
+    from filesystem_analyzer import Inventory
+    from startup_analyzer import StartupAnalyzer
 
 VERSION = '0.1.0'
 # Byte offsets in the observed CY13 sample. The header uses big-endian
@@ -369,7 +377,7 @@ def uimage(file: BinaryIO, size: int) -> Record | None:
                 trailing_bytes=available_bytes - payload_size)
 
 
-def inspect_tar(decoded_stream: BinaryIO, max_entries: int = MAX_TAR_ENTRIES) -> Record:
+def inspect_tar(decoded_stream: BinaryIO, max_entries: int = MAX_TAR_ENTRIES, *, inventory: Inventory | None = None) -> Record:
     """Enumerate TAR metadata without unpacking paths, links or device nodes."""
     decoded_stream.seek(0)
     result = {'status': 'parsed', 'entries': 0, 'regular_files': 0, 'elf_files': 0,
@@ -383,6 +391,8 @@ def inspect_tar(decoded_stream: BinaryIO, max_entries: int = MAX_TAR_ENTRIES) ->
                     break
                 result['entries'] += 1
                 if not member.isfile():
+                    if inventory:
+                        inventory.add(member, member.offset)
                     continue
                 result['regular_files'] += 1
                 extension_counts[Path(member.name).suffix.lower() or '(none)'] += 1
@@ -390,7 +400,10 @@ def inspect_tar(decoded_stream: BinaryIO, max_entries: int = MAX_TAR_ENTRIES) ->
                 if member_stream is None:
                     continue
                 with member_stream:
-                    magic = member_stream.read(len(MAGICS['ELF']))  # ELF and uImage both use four bytes.
+                    preview = member_stream.read(CHUNK_BYTES)
+                    if inventory:
+                        inventory.add(member, member.offset, preview)
+                    magic = preview[:len(MAGICS['ELF'])]
                     if magic == MAGICS['ELF']:
                         result['elf_files'] += 1
                     elif magic == MAGICS['uImage']:
@@ -462,7 +475,7 @@ def analyze_prefix(data: Data, row: Record) -> Record:
     return result
 
 
-def inspect_damaged_tar(decoded: BinaryIO) -> Record:
+def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -> Record:
     """Locate alignment changes without exporting or trusting damaged TAR data."""
     block_size = tarfile.BLOCKSIZE
     magic_offset = 257  # POSIX TAR magic starts at byte 257 of each header.
@@ -497,6 +510,8 @@ def inspect_damaged_tar(decoded: BinaryIO) -> Record:
                 continue
             # Padding is relative to each header, even after alignment changes.
             padded_end = end + (-member.size % block_size)
+            if inventory:
+                inventory.add(member, offset, archive[start:min(end, start + CHUNK_BYTES)])
             alignments[offset % block_size] += 1
             if previous and previous['expected_next'] != offset:
                 delta = offset - previous['expected_next']
@@ -527,7 +542,8 @@ def inspect_damaged_tar(decoded: BinaryIO) -> Record:
     return result
 
 
-def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int) -> Record:
+def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int,
+                      folder: Path, startup: StartupAnalyzer) -> Record:
     start = row['offset']
     end = start + row['stored_size']
     prefix = analyze_prefix(data, row)
@@ -540,12 +556,20 @@ def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int
     if prefix['gzip_magic_present']:
         component['kind'] = 'gzip'
         component['gzip'] = inflate(data, payload_start, end, decoded, max_bytes)
-        if component['gzip']['status'] == 'valid':
-            component['tar'] = inspect_tar(decoded)
+        valid = component['gzip']['status'] == 'valid'
+        integrity = 'gzip_valid' if valid else 'unverified'
+        path = folder / f"{row['index']:02d}_{integrity}_inventory.jsonl"
+        if valid:
+            with Inventory(path, row['name'], integrity, startup.observe) as inventory:
+                component['tar'] = inspect_tar(decoded, inventory=inventory)
         elif (row['name'] == 'Operating System' and 'crc_ok' in component['gzip']
               and component['gzip']['decompressed_size']):
             # Only inspect streams that reached a trailer. Never treat these as verified exports.
-            component['unverified_tar_scan'] = inspect_damaged_tar(decoded)
+            with Inventory(path, row['name'], integrity, startup.observe) as inventory:
+                component['unverified_tar_scan'] = inspect_damaged_tar(decoded, inventory)
+        else:
+            return component
+        component['inventory'] = {'file': path.name, 'entries': inventory.count}
     return component
 
 
@@ -571,7 +595,12 @@ def export_component(data: Data, component: Record, decoded: BinaryIO, folder: P
     return name
 
 
-def inspect(data: Data, filename: str, max_bytes: int, extract_dir: Path) -> Record:
+def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
+    analysis_dir = run_dir / 'analysis'
+    inventory_dir = analysis_dir / 'inventories'
+    extract_dir = run_dir / 'extracted'
+    inventory_dir.mkdir(parents=True)
+    extract_dir.mkdir()
     report = {'tool_version': VERSION, 'filename': filename, 'size': len(data),
               'hashes': hashes(data, 0, len(data)), 'entropy_sample': entropy(data, 0, len(data)),
               'signature_hits_unverified': signatures(data), 'profile': 'unknown',
@@ -588,11 +617,19 @@ def inspect(data: Data, filename: str, max_bytes: int, extract_dir: Path) -> Rec
     report['model'] = profile['model']
     report['layout'] = {'metadata_offset': METADATA_OFFSET, 'table_offset': TABLE_OFFSET, 'payload_offset': PAYLOAD_OFFSET,
                         'row_count': len(COMPONENT_NAMES), 'validated_contiguous_ranges': True}
+    startup = StartupAnalyzer()
     for row in profile['components']:
         # Keep small outputs in memory and spill larger ones to disk until validated.
         with tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as decoded:
-            component = analyze_component(data, row, decoded, max_bytes)
+            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup)
             component['extracted_file'] = export_component(data, component, decoded, extract_dir)
+        # Keep links relative to report.json so the whole run can be moved.
+        for key in ('extracted_file', 'original_file'):
+            if key in component:
+                component[key] = Path(os.path.relpath(extract_dir / component[key], analysis_dir)).as_posix()
+        if 'inventory' in component:
+            inventory = component['inventory']
+            inventory['file'] = (inventory_dir / inventory['file']).relative_to(analysis_dir).as_posix()
         if not component['prefix']['matches_sample_layout']:
             report['warnings'].append(f"{component['name']}: unexpected prefix layout; saved original bytes")
         gzip_info = component.get('gzip')
@@ -600,6 +637,7 @@ def inspect(data: Data, filename: str, max_bytes: int, extract_dir: Path) -> Rec
             report['warnings'].append(
                 f"{component['name']}: {gzip_info['status']} gzip; saved original bytes")
         report['components'].append(component)
+    startup.write(analysis_dir)
     return report
 
 
@@ -661,8 +699,9 @@ def process_firmware(path: Path, output: Path) -> None:
     with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
         report = inspect(data, path.name, MAX_DECOMPRESSED_BYTES, folder)
         mapping = header_map(data[:PAYLOAD_OFFSET], report['profile'] != 'unknown')
-    (folder / 'header_map.txt').write_text(mapping, encoding='utf-8')
-    write_reports(folder, report)
+    analysis_dir = folder / 'analysis'
+    (analysis_dir / 'header_map.txt').write_text(mapping, encoding='utf-8')
+    write_reports(analysis_dir, report)
 
 
 def main(argv: list[str] | None = None) -> int:

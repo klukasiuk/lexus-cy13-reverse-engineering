@@ -1,6 +1,6 @@
 # Identified shared libraries
 
-[Documentation index](README.md) · [System processes](system-processes.md)
+[Project overview](../README.md) · [System processes](system-processes.md)
 
 This is a selected inventory for application-development research, not a complete list of all shared libraries. Library presence, direct ELF linkage and inferred purpose are distinguished below.
 

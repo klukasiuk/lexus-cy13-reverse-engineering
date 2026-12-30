@@ -29,8 +29,10 @@ Record the evidence in the [format notes](../docs/firmware-format.md) and remove
 
 ## Extraction and recovery
 
+- [x] Inventory archive metadata and [startup evidence](../docs/ssh-and-networking.md) separately for each component.
+
 - [ ] Support optional GZIP headers and distinguish CRC, size, truncation, extra member and trailing data errors.
-- [ ] Keep the original OS component and compare unverified recovery results with the [documented size mismatch and TAR header count](../README.md#kwi-container).
+- [ ] Keep the original OS component and compare unverified recovery results with the [documented size mismatch and TAR header count](../docs/firmware-format.md#where-alignment-changes).
 - [ ] Extract TAR files within each component folder, enforce size and entry limits, and skip unsafe or conflicting paths.
 - [ ] Record original and exported paths, sizes, hashes, validation results and reasons for skipped entries.
 

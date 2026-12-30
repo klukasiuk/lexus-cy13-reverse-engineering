@@ -19,24 +19,60 @@ The supplied update notes concern European Display Audio configurations, not all
 
 ## Observed layout
 
-| Offset | Interpretation in this sample |
-| --- | --- |
-| `0x0000` | Big-endian 32-bit value `0x15F1` (relationship to table observed; official semantics unknown) |
-| `0x0004` | Big-endian 32-bit value equal to file length |
-| `0x0008` | Big-endian 32-bit model-string length |
-| `0x000C` | ASCII model identifier |
-| `0x10AC` | Component metadata; twelve observed records, stride 92 bytes |
-| `0x15F5` | Component table; twelve pairs of LE uint32 (stored length, payload-relative offset) |
-| `0x16E5` | Component-payload base |
+**Confirmed** means directly verified in this sample. **Inferred** means a value fits the proposed interpretation. **Unknown** means the bytes are recorded but their purpose remains open. These labels apply to field meanings, not firmware authenticity.
 
-Within each observed metadata record, the name begins at relative offset 0 (32-byte field) and the version at relative offset 48 (32-byte field). Both are NUL-terminated ASCII with possible surrounding spaces. The table ranges are contiguous and cover the sample through EOF. Other metadata fields and the meaning of the 12-byte component prefix remain unverified.
+The analyzer records confidence in `header_map.txt`, `component_prefixes.json` and the prefix section of `report.json`.
+
+| Offset | Interpretation in this sample | Confidence |
+| --- | --- | --- |
+| `0x0000` | Big-endian 32-bit value `0x15F1` (relationship to table observed; official semantics unknown) | Unknown |
+| `0x0004` | Big-endian 32-bit value equal to file length | Confirmed |
+| `0x0008` | Big-endian 32-bit model-string length | Confirmed |
+| `0x000C` | ASCII model identifier | Confirmed |
+| `0x0019` | Big-endian 1, possible block count | Inferred |
+| `0x001D` | Big-endian 33, possible absolute offset to the block at `0x21` | Inferred |
+| `0x0021` | Big-endian words 4 and 0, purpose unknown | Unknown |
+| `0x0029` | Big-endian 32, possible width of the following string | Inferred |
+| `0x002D` | `LDA` followed by 29 zero bytes | Unknown |
+| `0x004D` | Seven candidate big-endian words (4, 0, 0, 0x4041, 0, 0, 0). Meaning unknown | Unknown |
+| `0x0069` | Big-endian 4096 matches the following region's size | Inferred |
+| `0x006D` | `TEST` followed by 4,092 zero bytes | Unknown |
+| `0x106D` | Big-endian 12 matches the component count | Inferred |
+| `0x1071` | Twelve big-endian words matching absolute descriptor offsets | Inferred |
+| `0x10A1` | Twelve 92-byte component descriptors | Confirmed |
+| `0x14F1` | 256 repetitions of `F0`, purpose unknown | Unknown |
+| `0x15F1` | `FF FF 00 00` at the location indicated by the first word | Unknown |
+| `0x15F5` | Component table; twelve pairs of LE uint32 (stored length, payload-relative offset) | Confirmed |
+| `0x1655` | 144 zero bytes, purpose unknown | Unknown |
+| `0x16E5` | Component-payload base | Confirmed |
+
+The analyzer writes `header_map.txt` with inclusive byte ranges and raw hex. The map covers all 5,861 bytes before the payload. Candidate word boundaries and possible padding remain inferences from this sample.
+
+### Component descriptors
+
+The index values follow `0x10A1 + 92 × component index`. All twelve records share these relative offsets.
+
+| Offset | Bytes | Observation | Confidence |
+| --- | ---: | --- | --- |
+| `+0x00` | 8 | Big-endian words 4 and 0, purpose unknown | Unknown |
+| `+0x08` | 4 | Big-endian 32, likely name field width | Inferred |
+| `+0x0C` | 32 | ASCII component name with zero fill | Confirmed |
+| `+0x2C` | 12 | Big-endian words 4, 0 and 0, purpose unknown | Unknown |
+| `+0x38` | 4 | Big-endian 32, likely version field width | Inferred |
+| `+0x3C` | 32 | ASCII version with zero fill | Confirmed |
+
+The block at `0x21` and all 12 component descriptors share the same first 56 bytes apart from the name slot. The words before the slot are 4, 0 and 32. The words after it are 4, 0 and 0. This supports a shared layout for the `LDA` and component names. The next word differs (`0x4041` versus 32), so the version layout cannot be assumed for `LDA`. None of the constant words distinguishes component type, size or compression in this sample.
+
+The earlier map started at `0x10AC`. That byte is the final `0x20` of the apparent name width. ASCII whitespace trimming hid the misalignment. The first name begins at `0x10AD`.
+
+The table ranges are contiguous and cover the sample through EOF. The 12-byte prefixes inside the payload are separate from these header descriptors.
 
 ## Component table
 
 | Component | Absolute offset | Stored bytes | GZIP status | TAR entries |
 | --- | ---: | ---: | --- | ---: |
 | SH Base | `0x000016E5` | 903,056 | Opaque | — |
-| Middle ware | `0x000DDE75` | 971,076 | Opaque | — |
+| Middle ware | `0x000DDE75` | 971,076 | valid | 4 |
 | Operating System | `0x001CAFB9` | 38,462,427 | invalid | — |
 | Kernel | `0x02679394` | 1,829,692 | valid | 2 |
 | Device Driver | `0x02837ED0` | 15,307,040 | valid | 746 |
@@ -48,7 +84,30 @@ Within each observed metadata record, the name begins at relative offset 0 (32-b
 | Boot | `0x0A07E3DE` | 381,000 | Opaque | — |
 | BootSig | `0x0A0DB426` | 88 | Opaque | — |
 
-Eight observed blocks contain the GZIP magic at component offset +12. Seven pass CRC32 and ISIZE checks. The OS block fails both. Opaque components are not decoded by the current analyzer; the name `BootSig` by itself does not establish a signature algorithm or coverage.
+Nine components contain GZIP streams. Eight pass CRC32 and ISIZE checks. The OS fails both. The other three components remain opaque. The name `BootSig` alone does not establish a signature algorithm or coverage.
+
+## Component prefixes
+
+The analyzer writes `component_prefixes.json` with absolute file offsets and raw prefixes. The following little-endian interpretation fits all 12 components in this sample. Field widths and meanings remain provisional.
+
+| Relative offset | Bytes | Interpretation | Confidence |
+| --- | ---: | --- | --- |
+| +0 | 2 | Inferred record count. The high byte is always zero. | Inferred |
+| +2 | 2 | Unknown value | Unknown |
+| +4 | 4 | Possible GZIP flag. All nine GZIP streams have 1 and all three other payloads have 0. The OS has 1 despite failing integrity checks. | Inferred |
+| +8 | 4 | Inferred payload length. Matches stored size minus prefix and records in every case. | Inferred |
+
+| Component | Records | Payload start relative to component | Payload bytes |
+| --- | ---: | ---: | ---: |
+| SH Base | 1 x 12 | 24 | 903,032 |
+| Middle ware | 19 x 256 | 4,876 | 966,200 |
+| Boot | 3 x 12 | 48 | 380,952 |
+| BootSig | 2 x 12 | 36 | 52 |
+| Remaining eight | None | 12 | Stored size minus 12 |
+
+Each 12-byte record contains three little-endian words. The first two describe a component-relative start and length. The resulting segments cover the payload without gaps or overlaps. The third word remains **unknown**. The component-relative start and size are **confirmed** by contiguous coverage in this sample.
+
+Each middleware record has a leading byte of **unknown** purpose (always zero) and a **confirmed** ASCII path beginning with `./` followed by zero fill. Their purpose is unknown. The 19 paths differ from the four TAR entries. The GZIP stream starts at absolute offset `0xDF181`. Its archive contains three directories and `./opt/ftl/boot/RTFM_SH4A_MA100_2nd.bin`. The analyzer retains both the original component and the decoded TAR.
 
 ## Operating System integrity anomaly
 
@@ -57,7 +116,26 @@ Eight observed blocks contain the GZIP magic at component offset +12. Seven pass
 | GZIP CRC32 | `f5cc9844` | `c43840df` |
 | GZIP ISIZE | 95,907,840 | 95,907,872 |
 
-The decompressed stream is 32 bytes longer than declared. Earlier analysis recovered 6,943 candidate TAR headers passing header checksum checks, including headers shifted from normal block alignment. This does not establish a complete or authentic filesystem. The cause of the mismatch is unknown. The analyzer skips export of this invalid GZIP component. Do not install this copy based on these results.
+Python zlib and .NET DeflateStream produced the same 95,907,872 bytes (SHA-256 `35a4ca22f0f3b52b65d6eb3eae167c9b88efa1060c558f49b12e15f8b2eea486`). DEFLATE reaches its end with exactly eight bytes remaining, the GZIP trailer. There is no extra data after the trailer.
+
+### Where alignment changes
+
+The analyzer scans the unverified decoded bytes for TAR headers with valid header checksums. The 6,943 candidates form three runs. Offsets below refer to decoded bytes, starting at zero.
+
+| Header offset modulo 512 | Headers | First header |
+| ---: | ---: | --- |
+| 0 | 145 | `./bin` |
+| 22 | 5,187 | `./etc/pki/nssdb/secmod.db` |
+| 32 | 1,611 | `./usr/share/i18n/charmaps/EBCDIC-FR.gz` |
+
+- After `./etc/pki/java/cacerts`, the next header was expected at 5,545,472. The next checksum-valid candidate starts at 5,650,454. The gap is 104,982 bytes (205 blocks plus 22 bytes). Several NSS database path strings remain visible inside this gap.
+- After `./usr/share/i18n/charmaps/JOHAB.gz`, the expected offset was 40,016,918. The next valid candidate starts at 40,016,928, another 10 bytes later.
+
+Only these two preceding members have nonzero bytes in their declared padding. Of 680 regular members starting with GZIP magic, 679 passed single-stream validation. `JOHAB.gz` is incomplete at its declared length of 124,176 bytes. A separate in-memory check including the next ten bytes reached a GZIP data-check failure.
+
+The alignment changes account for the 32-byte discrepancy modulo 512. They do not prove that 32 bytes were inserted or identify the original damaged compressed bytes. The internal inconsistencies rule out an outer trailer typo as the sole issue. Header checksums do not validate file contents. Compare an independent copy of the same version before attributing the cause.
+
+Run `python kwi_analyzer/kwi_analyzer.py` and inspect the OS component's `unverified_tar_scan` in `report.json`. The analyzer retains the original OS block as a binary file and discards the unverified decoded stream. Do not install this sample based on these results.
 
 ## Kernel integrity
 

@@ -9,6 +9,24 @@
 
 Keep `python kwi_analyzer/kwi_analyzer.py` as the single command for processing all files in `kwi_source/` and generating every output.
 
+## Pending verification
+
+- [ ] Determine why the first word points to `0x15F1`, four bytes before the table.
+- [ ] Identify the roles of `LDA` and `TEST` across firmware samples.
+- [ ] Determine what `0x4041` at offset `0x59` represents.
+- [ ] Verify descriptor field widths and byte order against another version.
+- [ ] Determine the purpose of the 256 bytes of `0xF0` before the marker target.
+- [ ] Determine whether the 144 zero bytes after the table are padding or unused entries.
+- [ ] Verify whether the prefix record count occupies one or two bytes.
+- [ ] Identify the apparent 16-bit field at prefix offset `+0x02`.
+- [ ] Check whether prefix offset `+0x04` indicates GZIP compression across versions.
+- [ ] Identify the third 32-bit word in each segment record.
+- [ ] Determine how the 19 middleware paths relate to the four TAR entries.
+- [x] Locate both [OS archive alignment shifts](../docs/firmware-format.md#where-alignment-changes) and check nested GZIP streams.
+- [ ] Compare the OS CRC failure and 32-byte size mismatch with an independent copy.
+
+Record the evidence in the [format notes](../docs/firmware-format.md) and remove the matching code TODO when verified.
+
 ## Extraction and recovery
 
 - [ ] Support optional GZIP headers and distinguish CRC, size, truncation, extra member and trailing data errors.

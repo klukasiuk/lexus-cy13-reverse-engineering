@@ -30,7 +30,7 @@ This sample exposes a readable component table. The table at `0x15F5` contains t
 | Component | Stored bytes | Observation |
 | --- | ---: | --- |
 | SH Base | 903,056 | Binary component |
-| Middleware | 971,076 | Binary component |
+| Middleware | 971,076 | 19 path records followed by GZIP/TAR |
 | Operating System | 38,462,427 | GZIP/DEFLATE; partial recovery only, integrity mismatch |
 | Kernel | 1,829,692 | GZIP/TAR, U-Boot uImage |
 | Device Driver | 15,307,040 | GZIP/TAR |
@@ -42,7 +42,7 @@ This sample exposes a readable component table. The table at `0x15F5` contains t
 | Boot | 381,000 | Binary component |
 | BootSig | 88 | Binary component; purpose and signature coverage unverified |
 
-The kernel image header CRC32 and payload CRC32 match. Seven GZIP component archives decompress with valid GZIP checks. The OS component's raw DEFLATE data is recoverable, but its GZIP CRC is incorrect and the decompressed byte count exceeds the declared size by 32 bytes. A scan recovered 6,943 valid TAR headers, including headers shifted from normal block alignment. This does **not** make the recovered filesystem complete or trustworthy. The cause of the mismatch is unknown; do not install this copy based on this research.
+The kernel image header CRC32 and payload CRC32 match. Eight GZIP component archives decompress with valid GZIP checks. The OS component's raw DEFLATE data is recoverable, but its GZIP CRC is incorrect and the decompressed byte count exceeds the declared size by 32 bytes. A [scan of 6,943 checksum-valid TAR headers](docs/firmware-format.md#where-alignment-changes) found two alignment shifts (+22 and +10 bytes) and a failed nested GZIP check in `JOHAB.gz`. This does **not** make the recovered filesystem complete or trustworthy. The cause of the mismatch is unknown; do not install this copy based on this research.
 
 The original firmware has not been modified. No package rebuilding, signature bypass, or flashing has been attempted.
 

@@ -4,7 +4,7 @@
 The CY13 profile is inferred from one firmware sample, not a published KWI
 specification. Unknown variants get a generic scan, not guessed components.
 Run without arguments for all KWI files in kwi_source, or supply one file.
-Each run writes report.json, summary.txt and components under kwi_output.
+Each run writes report.json, summary.txt, header_map.txt, component_prefixes.json and components under kwi_output.
 """
 from __future__ import annotations
 
@@ -31,17 +31,31 @@ VERSION = '0.1.0'
 KWI_HEADER = struct.Struct('>III')
 MAX_MODEL_BYTES = 32  # Profile acceptance limit, not a known format maximum.
 TABLE_OFFSET = 0x15F5
-METADATA_OFFSET = 0x10AC
+# The observed big-endian index contains a count and 12 absolute offsets.
+INDEX_OFFSET = 0x106D
+METADATA_OFFSET = 0x10A1
+WORD_SIZE = 4  # Header integers occupy four bytes, even at unaligned addresses.
 PAYLOAD_OFFSET = 0x16E5
-# Each descriptor starts with a 32-byte name. Its version starts at byte 48.
+# Both strings follow a big-endian length word within each descriptor.
 METADATA_STRIDE = 92  # Distance between consecutive component descriptors.
 FIELD_SIZE = 32
-VERSION_OFFSET = 48
+NAME_OFFSET = 12
+VERSION_OFFSET = 60
 TABLE_ROW = struct.Struct('<II')  # Stored length and offset relative to PAYLOAD_OFFSET.
 # The marker points one 32-bit word before the table. Its purpose is unknown.
+# TODO: Determine why the first word points to 0x15F1, four bytes before the table.
 EXPECTED_MARKER = TABLE_OFFSET - 4
-# GZIP starts after this opaque prefix. Stored hashes include the prefix.
-PREFIX_SIZE = 12
+# Candidate little-endian fields inferred from one sample. The count and
+# record width must explain the entire gap before the declared payload.
+# TODO: Verify whether the prefix record count occupies one or two bytes.
+# TODO: Identify the apparent 16-bit field at prefix offset +0x02.
+COMPONENT_PREFIX = struct.Struct('<HHII')
+PREFIX_SIZE = COMPONENT_PREFIX.size
+# TODO: Identify the third 32-bit word in each segment record.
+SEGMENT_RECORD = struct.Struct('<III')  # Component-relative start, size, unknown word.
+# TODO: Determine how the 19 middleware paths relate to the four TAR entries.
+PATH_RECORD_SIZE = 256  # Leading byte followed by a zero-filled path field.
+RECORD_COUNTS = {'SH Base': 1, 'Middle ware': 19, 'Boot': 3, 'BootSig': 2}
 # Fixed GZIP header with no optional fields. FLG follows ID1, ID2 and CM.
 GZIP_HEADER_SIZE = 10
 GZIP_FLAGS_OFFSET = 3
@@ -134,8 +148,10 @@ def parse_profile(data: Data) -> tuple[Record, None] | tuple[None, str]:
             raise ValueError('invalid model identifier')
         rows, expected_offset = [], 0
         for index, expected_name in enumerate(COMPONENT_NAMES):
+            # TODO: Verify descriptor field widths and byte order against another version.
             descriptor_start = METADATA_OFFSET + index * METADATA_STRIDE
-            component_name = ascii_field(data[descriptor_start:descriptor_start + FIELD_SIZE])
+            name_start = descriptor_start + NAME_OFFSET
+            component_name = ascii_field(data[name_start:name_start + FIELD_SIZE])
             version_start = descriptor_start + VERSION_OFFSET
             version = ascii_field(data[version_start:version_start + FIELD_SIZE])
             stored_size, relative_offset = TABLE_ROW.unpack_from(data, TABLE_OFFSET + index * TABLE_ROW.size)
@@ -154,6 +170,111 @@ def parse_profile(data: Data) -> tuple[Record, None] | tuple[None, str]:
     except (UnicodeError, ValueError, struct.error) as exc:
         return None, str(exc)
     return {'model': model, 'components': rows}, None
+
+
+def header_fields(header: bytes) -> Iterator[tuple[int, int, str, str, str]]:
+    """Yield absolute offset, width, encoding, confidence and label for the observed profile."""
+    def candidate(offset: int, expected: int) -> str:
+        # A match supports the interpretation only for this sample.
+        observed = int.from_bytes(header[offset:offset + WORD_SIZE], 'big')
+        return 'inferred' if observed == expected else 'unknown'
+
+    for offset, label in ((0, 'marker'), (4, 'file size'), (8, 'model byte count')):
+        yield offset, WORD_SIZE, 'big', 'unknown' if offset == 0 else 'confirmed', label
+    model_length = KWI_HEADER.unpack_from(header)[2]
+    yield KWI_HEADER.size, model_length, 'text', 'confirmed', 'model'
+    model_end = KWI_HEADER.size + model_length
+
+    # These positions have only been observed with a 13-byte model ID.
+    # TODO: Identify the roles of LDA and TEST across firmware samples.
+    if model_end == 0x19:
+        # The count/offset pair resembles the later descriptor index.
+        yield 0x19, WORD_SIZE, 'candidate', candidate(0x19, 1), 'possible block count'
+        yield 0x1D, WORD_SIZE, 'candidate', candidate(0x1D, 0x21), 'possible block offset'
+        for offset in (0x21, 0x25):
+            yield offset, WORD_SIZE, 'candidate', 'unknown', 'unknown word'
+        yield 0x29, WORD_SIZE, 'candidate', candidate(0x29, FIELD_SIZE), 'possible string width'
+        yield 0x2D, FIELD_SIZE, 'text', 'unknown', 'unknown identifier'
+        # TODO: Determine what 0x4041 at offset 0x59 represents.
+        for offset in range(0x4D, 0x69, WORD_SIZE):
+            yield offset, WORD_SIZE, 'candidate', 'unknown', 'unknown word'
+        text_size = INDEX_OFFSET - 0x6D
+        yield 0x69, WORD_SIZE, 'candidate', candidate(0x69, text_size), 'possible following field size'
+        yield 0x6D, text_size, 'text', 'unknown', 'unknown text region'
+    else:
+        yield model_end, INDEX_OFFSET - model_end, 'raw', 'unknown', 'unknown pre-index region'
+
+    yield INDEX_OFFSET, WORD_SIZE, 'candidate', candidate(INDEX_OFFSET, len(COMPONENT_NAMES)), 'descriptor count'
+    for index in range(len(COMPONENT_NAMES)):
+        pointer = INDEX_OFFSET + WORD_SIZE * (index + 1)
+        expected = METADATA_OFFSET + index * METADATA_STRIDE
+        yield pointer, WORD_SIZE, 'candidate', candidate(pointer, expected), f'descriptor {index} offset (expected 0x{expected:04X})'
+
+    # Keep unassigned words visible even when all twelve records contain zeros.
+    for index, name in enumerate(COMPONENT_NAMES):
+        base = METADATA_OFFSET + index * METADATA_STRIDE
+        relative = 0
+        while relative < METADATA_STRIDE:
+            label = f'{name} +0x{relative:02X}'
+            if relative in (NAME_OFFSET, VERSION_OFFSET):
+                field = 'name' if relative == NAME_OFFSET else 'version'
+                yield base + relative, FIELD_SIZE, 'text', 'confirmed', f'{label} {field}'
+                relative += FIELD_SIZE
+            else:
+                is_width = relative + WORD_SIZE in (NAME_OFFSET, VERSION_OFFSET)
+                field = 'possible string width' if is_width else 'unknown word'
+                confidence = candidate(base + relative, FIELD_SIZE) if is_width else 'unknown'
+                yield base + relative, WORD_SIZE, 'candidate', confidence, f'{label} {field}'
+                relative += WORD_SIZE
+
+    # TODO: Determine the purpose of the 256 bytes of 0xF0 before the marker target.
+    records_end = METADATA_OFFSET + len(COMPONENT_NAMES) * METADATA_STRIDE
+    yield records_end, EXPECTED_MARKER - records_end, 'raw', 'unknown', 'unknown pre-table region'
+    yield EXPECTED_MARKER, WORD_SIZE, 'raw', 'unknown', 'unknown marker target'
+    for index, name in enumerate(COMPONENT_NAMES):
+        offset = TABLE_OFFSET + index * TABLE_ROW.size
+        yield offset, WORD_SIZE, 'little', 'confirmed', f'{name} stored bytes'
+        yield offset + WORD_SIZE, WORD_SIZE, 'little', 'confirmed', f'{name} relative offset'
+    # TODO: Determine whether the 144 zero bytes after the table are padding or unused entries.
+    table_end = TABLE_OFFSET + len(COMPONENT_NAMES) * TABLE_ROW.size
+    yield table_end, PAYLOAD_OFFSET - table_end, 'raw', 'unknown', 'unknown post-table region'
+
+
+def header_map(header: bytes, recognized: bool) -> str:
+    """Map each byte once. Preserve unusual values without assuming padding."""
+    if not recognized:
+        return 'Unknown profile. Header boundary unknown. No CY13 offsets applied.\n'
+    lines = [
+        f'CY13 header | {len(header)} bytes | inclusive offsets',
+        'BE? = candidate big-endian interpretation. Repeated bytes may be padding.',
+        'Range | Bytes | Confidence | Field | Value | Raw hex',
+    ]
+    cursor = 0
+    for offset, width, kind, confidence, label in header_fields(header):
+        end = offset + width
+        if offset != cursor or width <= 0 or end > len(header):
+            raise ValueError(f'non-contiguous header map at {cursor:#x}')
+        raw = header[offset:end]
+        if kind == 'text':
+            value = repr(raw.rstrip(b'\0'))
+        elif kind == 'raw':
+            value = 'unknown'
+        else:
+            order = 'little' if kind == 'little' else 'big'
+            encoding = {'little': 'LE', 'big': 'BE', 'candidate': 'BE?'}[kind]
+            number = int.from_bytes(raw, order)
+            value = f'{encoding} {number} (0x{number:X})'
+        # Compress only the repeated suffix so the exact bytes remain recoverable.
+        prefix = raw.rstrip(raw[-1:])
+        repeated = width - len(prefix)
+        hex_bytes = raw.hex(' ')
+        if repeated > WORD_SIZE:
+            hex_bytes = f'{prefix.hex(" ")} [{raw[-1]:02x} x {repeated}]'.strip()
+        lines.append(f'{offset:04X}-{end-1:04X} | {width} | {confidence} | {label} | {value} | {hex_bytes}')
+        cursor = end
+    if cursor != PAYLOAD_OFFSET:
+        raise ValueError('header map does not reach the payload')
+    return '\n'.join(lines) + '\n'
 
 
 def inflate(data: Data, start: int, end: int, decoded_stream: BinaryIO, max_bytes: int) -> Record:
@@ -196,6 +317,7 @@ def inflate(data: Data, start: int, end: int, decoded_stream: BinaryIO, max_byte
     if trailer_offset is None or trailer_offset + GZIP_TRAILER.size > end:
         return dict(result, error='truncated deflate stream or gzip trailer', decompressed_size=decoded_size)
     stored_crc, stored_size = GZIP_TRAILER.unpack_from(data, trailer_offset)
+    # TODO: Compare the OS CRC failure and 32-byte size mismatch with an independent copy.
     # ISIZE stores only the low 32 bits of the decoded length.
     result.update(decompressed_size=decoded_size, stored_isize=stored_size,
                   computed_crc32=f'{computed_crc:08x}', stored_crc32=f'{stored_crc:08x}',
@@ -283,38 +405,169 @@ def inspect_tar(decoded_stream: BinaryIO, max_entries: int = MAX_TAR_ENTRIES) ->
     return result
 
 
+def analyze_prefix(data: Data, row: Record) -> Record:
+    """Check sample-specific record geometry before using any inferred offset."""
+    start = row['offset']
+    count, unknown, kind, size = COMPONENT_PREFIX.unpack_from(data, start)
+    name = row['name']
+    width = PATH_RECORD_SIZE if name == 'Middle ware' else SEGMENT_RECORD.size
+    relative_start = PREFIX_SIZE + count * width
+    result = {
+        'confidence': {'candidate_count': 'unknown', 'unknown_u16': 'unknown',
+                       'candidate_kind': 'unknown', 'candidate_payload_size': 'unknown'},
+        'candidate_count': count, 'unknown_u16': unknown, 'candidate_kind': kind,
+        'candidate_payload_size': size, 'record_width': width if count else None,
+        'size_matches': relative_start + size == row['stored_size'],
+        'matches_sample_layout': False, 'records': [],
+    }
+    # Avoid interpreting new variants with record formats observed only here.
+    if (count != RECORD_COUNTS.get(name, 0) or not result['size_matches'] or not size):
+        return result
+
+    next_segment = relative_start
+    for index in range(count):
+        offset = start + PREFIX_SIZE + index * width
+        if name == 'Middle ware':
+            raw = data[offset:offset + width]
+            path = raw[1:].rstrip(b'\0')
+            if raw[0] or not path.startswith(b'./') or not re.fullmatch(rb'[ -~]+', path):
+                return result
+            # Keep archive paths as report text only.
+            record = {'offset': offset, 'leading_byte': raw[0], 'path': path.decode('ascii')}
+        else:
+            segment, length, word = SEGMENT_RECORD.unpack_from(data, offset)
+            if segment != next_segment or not length or segment + length > row['stored_size']:
+                return result
+            next_segment += length
+            record = {'offset': offset, 'relative_start': segment, 'size': length,
+                      'unknown_u32': word}
+        result['records'].append(record)
+    if count and name != 'Middle ware' and next_segment != row['stored_size']:
+        return result
+    # Compare against the stream signature independently of GZIP integrity.
+    payload_offset = start + relative_start
+    magic = MAGICS['gzip']
+    # TODO: Check whether prefix offset +0x04 indicates GZIP compression across versions.
+    has_gzip = size >= len(magic) and data[payload_offset:payload_offset + len(magic)] == magic
+    result.update(matches_sample_layout=True, payload_offset=payload_offset,
+                  gzip_magic_present=has_gzip, kind_matches_gzip_magic=kind == int(has_gzip))
+    result['confidence'].update(candidate_count='inferred', candidate_payload_size='inferred',
+                                candidate_kind='inferred' if kind == int(has_gzip) else 'unknown')
+    for record in result['records']:
+        if name == 'Middle ware':
+            record['confidence'] = {'leading_byte': 'unknown', 'path': 'confirmed'}
+        else:
+            record['confidence'] = {'relative_start': 'confirmed', 'size': 'confirmed',
+                                    'unknown_u32': 'unknown'}
+    return result
+
+
+def inspect_damaged_tar(decoded: BinaryIO) -> Record:
+    """Locate alignment changes without exporting or trusting damaged TAR data."""
+    block_size = tarfile.BLOCKSIZE
+    magic_offset = 257  # POSIX TAR magic starts at byte 257 of each header.
+    alignments = Counter()
+    gaps = []
+    padding_anomalies = []
+    gzip_failures = []
+    gzip_checked = 0
+    previous = None
+    # Bound total nested inflation even if many members are highly compressed.
+    budget = MAX_DECOMPRESSED_BYTES
+    decoded.flush()
+    with mmap.mmap(decoded.fileno(), 0, access=mmap.ACCESS_READ) as archive:
+        result = {'decoded_sha256': hashlib.sha256(archive).hexdigest(),
+                  'alignment_counts': alignments, 'discontinuities': gaps,
+                  'nonzero_padding': padding_anomalies, 'nested_gzip_failures': gzip_failures}
+        # Search bytewise because one corrupted length can shift all later headers.
+        for index, match in enumerate(re.finditer(b'ustar', archive)):
+            if index >= MAX_TAR_ENTRIES:
+                result['scan_limit_reached'] = True
+                break
+            offset = match.start() - magic_offset
+            if offset < 0:
+                continue
+            try:
+                member = tarfile.TarInfo.frombuf(archive[offset:offset + block_size], 'utf8', 'replace')
+            except (tarfile.HeaderError, ValueError):
+                continue
+            start = offset + block_size
+            end = start + member.size
+            if member.size < 0 or end > len(archive):
+                continue
+            # Padding is relative to each header, even after alignment changes.
+            padded_end = end + (-member.size % block_size)
+            alignments[offset % block_size] += 1
+            if previous and previous['expected_next'] != offset:
+                delta = offset - previous['expected_next']
+                gaps.append(dict(previous, next_name=member.name, next_offset=offset,
+                                 gap_bytes=delta, shift_mod_512=delta % block_size))
+            previous = {'name': member.name, 'offset': offset, 'expected_next': padded_end}
+            if any(archive[end:padded_end]):
+                padding_anomalies.append(member.name)
+            if not member.isfile() or archive[start:min(end, start + 3)] != MAGICS['gzip']:
+                continue
+            gzip_checked += 1
+            try:
+                decoder = zlib.decompressobj(zlib.MAX_WBITS + 16)  # Validate the GZIP wrapper too.
+                for chunk in chunks(archive, start, end):
+                    while chunk and budget >= 0:
+                        budget -= len(decoder.decompress(chunk, min(MIB, budget + 1)))
+                        chunk = decoder.unconsumed_tail
+                    if budget < 0:
+                        result['nested_limit_reached'] = True
+                        break
+                if budget < 0:
+                    break
+                if not decoder.eof or decoder.unused_data:
+                    gzip_failures.append({'name': member.name, 'error': 'incomplete or trailing data'})
+            except zlib.error as error:
+                gzip_failures.append({'name': member.name, 'error': str(error)})
+    result.update(candidate_headers=sum(alignments.values()), nested_gzip_checked=gzip_checked)
+    return result
+
+
 def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int) -> Record:
     start = row['offset']
     end = start + row['stored_size']
-    payload_start = start + PREFIX_SIZE
+    prefix = analyze_prefix(data, row)
     component = dict(row, hashes=hashes(data, start, end),
                      entropy_sample=entropy(data, start, end), kind='opaque',
-                     prefix_length_12_hex=data[start:payload_start].hex())
-    if data[payload_start:payload_start + len(MAGICS['gzip'])] == MAGICS['gzip']:
+                     prefix_length_12_hex=data[start:start + PREFIX_SIZE].hex(), prefix=prefix)
+    if not prefix['matches_sample_layout']:
+        return component
+    payload_start = prefix['payload_offset']
+    if prefix['gzip_magic_present']:
         component['kind'] = 'gzip'
         component['gzip'] = inflate(data, payload_start, end, decoded, max_bytes)
         if component['gzip']['status'] == 'valid':
             component['tar'] = inspect_tar(decoded)
+        elif (row['name'] == 'Operating System' and 'crc_ok' in component['gzip']
+              and component['gzip']['decompressed_size']):
+            # Only inspect streams that reached a trailer. Never treat these as verified exports.
+            component['unverified_tar_scan'] = inspect_damaged_tar(decoded)
     return component
 
 
 def export_component(data: Data, component: Record, decoded: BinaryIO, folder: Path) -> str:
     """Only export decoded bytes after successful GZIP validation."""
     gzip_valid = component.get('gzip', {}).get('status') == 'valid'
-    suffix = '.bin'
-    if gzip_valid:
-        suffix = '.tar' if component['tar']['status'] == 'parsed' else '.raw'
-    name = f"{component['index']:02d}_{component['name'].replace(' ', '_')}{suffix}"
-    with (folder / name).open('xb') as destination:
-        if gzip_valid:
-            decoded.seek(0)
-            shutil.copyfileobj(decoded, destination, length=CHUNK_BYTES)
-        else:
-            # Keep the entire stored component when decoding fails, even if
-            # DEFLATE produced bytes before the integrity check failed.
+    stem = f"{component['index']:02d}_{component['name'].replace(' ', '_')}"
+    # Retain metadata-bearing originals even when their payload can be decoded.
+    if not gzip_valid or component['prefix']['candidate_count']:
+        original = stem + '.bin'
+        with (folder / original).open('xb') as destination:
             start = component['offset']
             for block in chunks(data, start, start + component['stored_size']):
                 destination.write(block)
+        if not gzip_valid:
+            return original
+        component['original_file'] = original
+    suffix = '.tar' if component['tar']['status'] == 'parsed' else '.raw'
+    name = stem + suffix
+    decoded.seek(0)
+    with (folder / name).open('xb') as destination:
+        shutil.copyfileobj(decoded, destination, length=CHUNK_BYTES)
     return name
 
 
@@ -340,6 +593,8 @@ def inspect(data: Data, filename: str, max_bytes: int, extract_dir: Path) -> Rec
         with tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as decoded:
             component = analyze_component(data, row, decoded, max_bytes)
             component['extracted_file'] = export_component(data, component, decoded, extract_dir)
+        if not component['prefix']['matches_sample_layout']:
+            report['warnings'].append(f"{component['name']}: unexpected prefix layout; saved original bytes")
         gzip_info = component.get('gzip')
         if gzip_info and gzip_info['status'] != 'valid':
             report['warnings'].append(
@@ -385,6 +640,11 @@ def write_reports(folder: Path, report: Record) -> None:
     with (folder / 'report.json').open('x', encoding='utf-8') as destination:
         json.dump(report, destination, indent=2, ensure_ascii=False)
         destination.write('\n')
+    prefixes = {component['name']: dict(component['prefix'], offset=component['offset'],
+                                        raw_hex=component['prefix_length_12_hex'])
+                for component in report['components']}
+    (folder / 'component_prefixes.json').write_text(
+        json.dumps(prefixes, indent=2) + '\n', encoding='utf-8')
     text = summary(report)
     (folder / 'summary.txt').write_text(text, encoding='utf-8')
     print(text, end='')
@@ -400,6 +660,8 @@ def process_firmware(path: Path, output: Path) -> None:
     # A zero-length mapping spans the whole firmware without copying it into a bytes object.
     with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
         report = inspect(data, path.name, MAX_DECOMPRESSED_BYTES, folder)
+        mapping = header_map(data[:PAYLOAD_OFFSET], report['profile'] != 'unknown')
+    (folder / 'header_map.txt').write_text(mapping, encoding='utf-8')
     write_reports(folder, report)
 
 

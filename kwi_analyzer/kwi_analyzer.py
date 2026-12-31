@@ -42,6 +42,7 @@ if __package__:
     from .rootfs_analyzer import RootfsAnalyzer
     from .initflow_analyzer import InitFlowAnalyzer
     from .credentials_analyzer import CredentialsAnalyzer
+    from .bootpath_analyzer import analyze_boot_paths
 else:
     from kwi_container import (Data, Record, MAGICS, COMPONENT_NAMES, PAYLOAD_OFFSET,
                                METADATA_OFFSET, TABLE_OFFSET, PREFIX_SIZE,
@@ -58,6 +59,7 @@ else:
     from rootfs_analyzer import RootfsAnalyzer
     from initflow_analyzer import InitFlowAnalyzer
     from credentials_analyzer import CredentialsAnalyzer
+    from bootpath_analyzer import analyze_boot_paths
 
 VERSION = '0.1.0'
 # Payload decode formats. The KWI container layout lives in kwi_container.
@@ -490,6 +492,12 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     report['boot_init'] = initflow.verdict()
     creds.write(analysis_dir)
     report['accounts_auth'] = creds.verdict()
+    boot_env = next((component.get('boot_environment') for component in report['components']
+                     if component.get('boot_environment')), None)
+    if boot_env:
+        boot_paths = analyze_boot_paths(boot_env['pairs'])
+        (analysis_dir / 'boot_paths.json').write_text(json.dumps(boot_paths, indent=2) + '\n', encoding='utf-8')
+        report['boot_paths'] = boot_paths['verdict']
     return report
 
 
@@ -550,6 +558,12 @@ def summary(report: Record) -> str:
                      "empty={empty_password_accounts}; sshd root={sshd_permit_root_login} "
                      "passwd-auth={sshd_password_auth} empty-ok={sshd_permit_empty_passwords} "
                      "authkeys={authorized_keys_present} (observed)".format(**auth_v))
+    bp = report.get('boot_paths')
+    if bp:
+        lines.append("Boot paths: primary console {primary_console}@{baudrate} "
+                     "serial-login={serial_login_reachable} bootdelay={bootdelay} "
+                     "single-user-pw={single_user_requires_password} nfs-root={nfs_root_present} "
+                     "(candidate)".format(**bp))
     bootsig = report.get('bootsig')
     if bootsig:
         lines.append(f"BootSig: {len(bootsig['records'])} [length+MD5] records (candidate manifest, not an RSA signature)")

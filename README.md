@@ -4,7 +4,9 @@ Reverse engineering the 2013 Lexus Display Audio firmware. The goal is to unders
 
 **Status**
 
-One European sample analyzed. No hardware access or working CarPlay receiver yet.
+Two versions of the 2013 `13LHDAEU` Display Audio firmware are analyzed in depth — `CC83` (`LE.40.41`) and `CC00` (`LE.23.92`) — and this family's KWI container is mapped end to end. Comparing the two versions resolved the remaining header unknowns (see [the container format](docs/firmware-format.md)). No hardware access or working CarPlay receiver yet.
+
+Other Toyota/Lexus firmware uses different KWI containers (the `RPRO` family and `VD12105C`); those are out of scope here and noted only for context in [KWI container families](docs/kwi-versions.md).
 
 ## Analyzer output
 
@@ -61,6 +63,8 @@ It prints PASS or FAIL for the container layout, each component's GZIP CRC32 and
 | Likely SoC | Renesas R8A7740 (R-Mobile A1) |
 | Likely GPU | PowerVR SGX540 |
 
+A second version, `13LHDAEU-CC00` (`LE.23.92`), is also analyzed. The two share this container exactly and differ only in per-version values; comparing them confirmed the header fields below.
+
 The hardware identification comes from driver metadata. It still needs physical verification.
 
 ## KWI container
@@ -80,11 +84,11 @@ The [component table](docs/firmware-format.md) starts at `0x15F5`. Each entry st
 | GUI | 17,694,740 | GZIP/TAR |
 | Voice Recognition | 71,508,187 | GZIP/TAR |
 | Boot | 381,000 | Binary component |
-| BootSig | 88 | Binary, purpose unknown |
+| BootSig | 88 | `[length][MD5]` integrity manifest (not an RSA signature) |
 
 Both kernel CRCs match. Eight of nine GZIP streams pass validation.
 
-**The OS component fails CRC and size checks.** It decodes to 32 bytes more than declared. The [TAR scan](docs/firmware-format.md#where-alignment-changes) found two alignment shifts (+22 and +10 bytes). The cause is unknown. Treat recovered files as unverified.
+**The OS component fails CRC and size checks.** It decodes to 32 bytes more than declared, localized to two alignment shifts (+22 and +10 bytes) at `cacerts` and `JOHAB.gz`. The cause is unknown but **build-specific** — the `CC00` version's OS is GZIP-valid. Treat recovered `CC83` OS files as unverified.
 
 ## System and graphics
 
@@ -130,7 +134,7 @@ The scan found no recognizable CarPlay, iAP2 or AirPlay strings. A native receiv
 
 - [x] Map the KWI container and verify component boundaries.
 - [x] Inventory files, libraries and drivers.
-- [ ] Compare firmware copies and investigate the OS mismatch.
+- [x] Compare firmware copies and investigate the OS mismatch.
 - [ ] Trace startup, graphics, audio and input.
 - [ ] Verify findings on a spare unit.
 - [ ] Assess CarPlay feasibility.
@@ -145,3 +149,4 @@ See the [project roadmap](TODO.md) and [analyzer checklist](kwi_analyzer/TODO.md
 - [BMW NBT CarPlay / Android Auto community project](https://github.com/valinet/nbt-aacp)
 - [KarpelesLab/kwi](https://github.com/KarpelesLab/kwi)
 - [Denso Toyota/Lexus open-source software disclosures](https://www.denso.com/global/en/opensource/ivi/toyota/navi_2013model/)
+- [Tencent Keen Security Lab, Experimental Security Assessment on Lexus Cars (2020)](https://keenlab.tencent.com/en/2020/03/30/Tencent-Keen-Security-Lab-Experimental-Security-Assessment-on-Lexus-Cars/) — 2017 NX300 AVN (R-Car M2 DCU), corroborates A/B update banking and uCOM reprogramming

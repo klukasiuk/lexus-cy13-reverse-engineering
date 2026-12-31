@@ -60,42 +60,72 @@ def ascii_field(data: bytes) -> str:
     return data.split(b'\0', 1)[0].decode('ascii').strip()
 
 
+# The pre-payload layout is fixed except for the variable-length model string,
+# so the table and descriptor offsets are derived from the marker and model
+# length rather than hardcoded. Distances confirmed on two LHDAEU versions
+# (CC83 / LE.40.41 and CC00 / LE.23.92): marker -> table is 4 bytes, table ->
+# payload 0xF0, payload -> descriptors 0x644, descriptors -> index 0x34.
+TABLE_FROM_MARKER = 4
+PAYLOAD_FROM_TABLE = 0xF0
+METADATA_FROM_PAYLOAD = 0x644
+TABLE_MARKER_BYTES = b'\xff\xff\x00\x00'  # sits at the offset the first header word points to
+
+
 def parse_profile(data: Data) -> tuple[Record, None] | tuple[None, str]:
-    """Strictly match the observed layout; reject truncation or changed names."""
-    if len(data) < PAYLOAD_OFFSET:
-        return None, 'too short for CY13 header'
+    """Match the LHDAEU family: fixed layout, variable model length and order."""
+    if len(data) < 0x1000:
+        return None, 'too short for a KWI header'
     marker, declared_size, model_length = KWI_HEADER.unpack_from(data)
-    if (marker != EXPECTED_MARKER or declared_size != len(data)
-            or not 1 <= model_length <= MAX_MODEL_BYTES):
-        return None, 'header fields do not match observed CY13 layout'
+    table_offset = marker + TABLE_FROM_MARKER
+    payload_offset = table_offset + PAYLOAD_FROM_TABLE
+    metadata_offset = payload_offset - METADATA_FROM_PAYLOAD
+    # The first word points at FF FF 00 00, immediately before the component table.
+    if declared_size != len(data) or data[marker:marker + 4] != TABLE_MARKER_BYTES:
+        return None, 'header does not match the LHDAEU layout'
+    if not (0 <= model_length <= MAX_MODEL_BYTES) or not 0x1000 <= metadata_offset < payload_offset <= len(data):
+        return None, 'header geometry out of range'
     try:
-        model = ascii_field(data[KWI_HEADER.size:KWI_HEADER.size + model_length])
-        if not re.fullmatch(r'[A-Za-z0-9._-]+', model):
-            raise ValueError('invalid model identifier')
-        rows, expected_offset = [], 0
-        for index, expected_name in enumerate(COMPONENT_NAMES):
-            # TODO: Verify descriptor field widths and byte order against another version.
-            descriptor_start = METADATA_OFFSET + index * METADATA_STRIDE
-            name_start = descriptor_start + NAME_OFFSET
-            component_name = ascii_field(data[name_start:name_start + FIELD_SIZE])
-            version_start = descriptor_start + VERSION_OFFSET
-            version = ascii_field(data[version_start:version_start + FIELD_SIZE])
-            stored_size, relative_offset = TABLE_ROW.unpack_from(data, TABLE_OFFSET + index * TABLE_ROW.size)
+        model = ascii_field(data[KWI_HEADER.size:KWI_HEADER.size + model_length])  # may be empty
+        if model and not re.fullmatch(r'[A-Za-z0-9._-]+', model):
+            return None, 'invalid model identifier'
+        rows, names, versions, expected_offset = [], [], set(), 0
+        for index in range(len(COMPONENT_NAMES)):
+            descriptor_start = metadata_offset + index * METADATA_STRIDE
+            component_name = ascii_field(data[descriptor_start + NAME_OFFSET:descriptor_start + NAME_OFFSET + FIELD_SIZE])
+            version = ascii_field(data[descriptor_start + VERSION_OFFSET:descriptor_start + VERSION_OFFSET + FIELD_SIZE])
+            stored_size, relative_offset = TABLE_ROW.unpack_from(data, table_offset + index * TABLE_ROW.size)
+            absolute_offset = payload_offset + relative_offset
             # Require contiguous ranges so a different layout cannot silently shift exports.
-            absolute_offset = PAYLOAD_OFFSET + relative_offset
-            if (component_name != expected_name or stored_size < PREFIX_SIZE
-                    or relative_offset != expected_offset or absolute_offset + stored_size > len(data)):
-                return None, f'component {index}: unexpected name, range, gap or overlap'
+            if (stored_size < PREFIX_SIZE or relative_offset != expected_offset
+                    or absolute_offset + stored_size > len(data)):
+                return None, f'component {index}: unexpected range, gap or overlap'
             if not re.fullmatch(r'[A-Za-z0-9._-]+', version):
                 return None, f'component {index}: unexpected version field'
+            names.append(component_name)
+            versions.add(version)
             rows.append({'index': index, 'name': component_name, 'version': version,
                          'offset': absolute_offset, 'relative_offset': relative_offset, 'stored_size': stored_size})
             expected_offset += stored_size
-        if PAYLOAD_OFFSET + expected_offset != len(data):
-            return None, 'components do not cover the observed payload region'
+        if payload_offset + expected_offset != len(data):
+            return None, 'components do not cover the payload region'
+        # The component set is fixed; only the order varies between versions.
+        if set(names) != set(COMPONENT_NAMES):
+            return None, 'component names are not the expected set'
     except (UnicodeError, ValueError, struct.error) as exc:
         return None, str(exc)
-    return {'model': model, 'components': rows}, None
+    version = next(iter(versions)) if len(versions) == 1 else '/'.join(sorted(versions))
+    profile = {'model': model, 'components': rows, 'version': version,
+               'table_offset': table_offset, 'payload_offset': payload_offset,
+               'metadata_offset': metadata_offset}
+    # The version also appears as a BCD word in the header (each byte's hex digits
+    # are the decimal digits: LE.40.41 -> 0x4041, LE.23.92 -> 0x2392).
+    pair = re.search(r'(\d\d)\.(\d\d)$', version)
+    if pair:
+        bcd = bytes([int(pair.group(1), 16), int(pair.group(2), 16)])
+        at = data.find(bcd, KWI_HEADER.size, table_offset)
+        if at >= 0:
+            profile['version_bcd'] = {'hex': bcd.hex(), 'offset': at}
+    return profile, None
 
 
 def header_fields(header: bytes) -> Iterator[tuple[int, int, str, str, str]]:
@@ -104,6 +134,14 @@ def header_fields(header: bytes) -> Iterator[tuple[int, int, str, str, str]]:
         # A match supports the interpretation only for this sample.
         observed = int.from_bytes(header[offset:offset + WORD_SIZE], 'big')
         return 'inferred' if observed == expected else 'unknown'
+
+    # Geometry derived from the header so the map works regardless of model length.
+    marker = int.from_bytes(header[0:4], 'big')
+    TABLE_OFFSET = marker + TABLE_FROM_MARKER
+    PAYLOAD_OFFSET = TABLE_OFFSET + PAYLOAD_FROM_TABLE
+    METADATA_OFFSET = PAYLOAD_OFFSET - METADATA_FROM_PAYLOAD
+    INDEX_OFFSET = METADATA_OFFSET - 0x34
+    EXPECTED_MARKER = marker
 
     for offset, label in ((0, 'marker'), (4, 'file size'), (8, 'model byte count')):
         yield offset, WORD_SIZE, 'big', 'unknown' if offset == 0 else 'confirmed', label
@@ -170,6 +208,7 @@ def header_map(header: bytes, recognized: bool) -> str:
     """Map each byte once. Preserve unusual values without assuming padding."""
     if not recognized:
         return 'Unknown profile. Header boundary unknown. No CY13 offsets applied.\n'
+    PAYLOAD_OFFSET = int.from_bytes(header[0:4], 'big') + TABLE_FROM_MARKER + PAYLOAD_FROM_TABLE
     lines = [
         f'CY13 header | {len(header)} bytes | inclusive offsets',
         'BE? = candidate big-endian interpretation. Repeated bytes may be padding.',

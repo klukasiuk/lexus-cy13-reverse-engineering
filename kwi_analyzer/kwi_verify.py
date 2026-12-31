@@ -19,10 +19,12 @@ import tempfile
 
 if __package__:
     from .kwi_container import parse_profile, analyze_prefix
-    from .kwi_analyzer import inflate, inspect_tar, discover_inputs, CHUNK_BYTES, MAX_DECOMPRESSED_BYTES
+    from .kwi_analyzer import (inflate, inspect_tar, inspect_damaged_tar, discover_inputs,
+                               CHUNK_BYTES, MAX_DECOMPRESSED_BYTES)
 else:
     from kwi_container import parse_profile, analyze_prefix
-    from kwi_analyzer import inflate, inspect_tar, discover_inputs, CHUNK_BYTES, MAX_DECOMPRESSED_BYTES
+    from kwi_analyzer import (inflate, inspect_tar, inspect_damaged_tar, discover_inputs,
+                              CHUNK_BYTES, MAX_DECOMPRESSED_BYTES)
 
 
 def report(label: str, passed: bool, detail: str = '') -> bool:
@@ -55,6 +57,15 @@ def verify_component(data, row) -> list[bool]:
                 detail = (f"crc {gzip['computed_crc32']} vs stored {gzip['stored_crc32']}; "
                           f"isize {gzip['decompressed_size'] & 0xffffffff} vs stored {gzip['stored_isize']}")
             results.append(report(f'gzip {name}', False, detail))
+            # When a full stream was still produced, localize the damage to the
+            # member(s) it follows so the failure names the offending files.
+            if gzip.get('decompressed_size'):
+                try:
+                    for region in inspect_damaged_tar(decoded).get('surplus_regions', []):
+                        print(f"        +{region['net_shift_mod_512']} surplus bytes after "
+                              f"'{region['after_member']}' (before '{region['before_member']}')")
+                except (OSError, ValueError):
+                    pass
         # The kernel uImage is a legacy U-Boot image inside the decoded Kernel TAR.
         if name == 'Kernel' and gzip['status'] == 'valid':
             for image in inspect_tar(decoded).get('uimages', []):

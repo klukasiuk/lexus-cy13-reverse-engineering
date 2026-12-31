@@ -36,6 +36,7 @@ if __package__:
     from .elf_analyzer import ElfAnalyzer, MAX_ELF_BYTES
     from .update_analyzer import UpdateAnalyzer
     from .boot_analyzer import scan_boot_environment
+    from .bootsig_analyzer import analyze_bootsig
 else:
     from kwi_container import (Data, Record, MAGICS, COMPONENT_NAMES, PAYLOAD_OFFSET,
                                METADATA_OFFSET, TABLE_OFFSET, PREFIX_SIZE,
@@ -46,6 +47,7 @@ else:
     from elf_analyzer import ElfAnalyzer, MAX_ELF_BYTES
     from update_analyzer import UpdateAnalyzer
     from boot_analyzer import scan_boot_environment
+    from bootsig_analyzer import analyze_bootsig
 
 VERSION = '0.1.0'
 # Payload decode formats. The KWI container layout lives in kwi_container.
@@ -294,7 +296,8 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
                 delta = offset - previous['expected_next']
                 gaps.append(dict(previous, next_name=member.name, next_offset=offset,
                                  gap_bytes=delta, shift_mod_512=delta % block_size))
-            previous = {'name': member.name, 'offset': offset, 'expected_next': padded_end}
+            previous = {'name': member.name, 'offset': offset, 'expected_next': padded_end,
+                        'content_end': end}
             if any(archive[end:padded_end]):
                 padding_anomalies.append(member.name)
             if not member.isfile() or archive[start:min(end, start + 3)] != MAGICS['gzip']:
@@ -315,6 +318,15 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
                     gzip_failures.append({'name': member.name, 'error': 'incomplete or trailing data'})
             except zlib.error as error:
                 gzip_failures.append({'name': member.name, 'error': str(error)})
+        # Localize each alignment change to the member it follows and sample the
+        # surplus bytes at that member's declared end. This records the net shift;
+        # it does not establish how the surplus bytes arose or recover the original.
+        result['surplus_regions'] = [
+            {'after_member': gap['name'], 'before_member': gap['next_name'],
+             'declared_content_end': gap['content_end'], 'net_shift_mod_512': gap['shift_mod_512'],
+             'gap_bytes': gap['gap_bytes'],
+             'surplus_sample_hex': archive[gap['content_end']:gap['content_end'] + 32].hex()}
+            for gap in gaps if gap['shift_mod_512']]
     result.update(candidate_headers=sum(alignments.values()), nested_gzip_checked=gzip_checked)
     return result
 
@@ -401,8 +413,12 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
         return report
     report['profile'] = 'lexus-cy13-observed-v1'
     report['model'] = profile['model']
-    report['layout'] = {'metadata_offset': METADATA_OFFSET, 'table_offset': TABLE_OFFSET, 'payload_offset': PAYLOAD_OFFSET,
-                        'row_count': len(COMPONENT_NAMES), 'validated_contiguous_ranges': True}
+    report['version'] = profile['version']
+    if 'version_bcd' in profile:
+        report['version_bcd'] = profile['version_bcd']
+    report['layout'] = {'metadata_offset': profile['metadata_offset'], 'table_offset': profile['table_offset'],
+                        'payload_offset': profile['payload_offset'], 'row_count': len(COMPONENT_NAMES),
+                        'validated_contiguous_ranges': True}
     startup = StartupAnalyzer()
     elf = ElfAnalyzer()
     update = UpdateAnalyzer()
@@ -434,6 +450,9 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     update.write(analysis_dir)
     report['reprogramming'] = {'confidence': 'candidate', 'file': 'reprogramming.json',
                                'binaries': sorted(update.findings)}
+    bootsig = analyze_bootsig(data, report['components'])
+    if bootsig is not None:
+        report['bootsig'] = bootsig
     return report
 
 
@@ -443,7 +462,7 @@ def summary(report: Record) -> str:
     lines.append(f"SHA-256: {report['hashes']['sha256']}")
     lines.append(f"CRC32: {report['hashes']['crc32']} | Profile: {report['profile']}")
     if 'model' in report:
-        lines.append(f"Model: {report['model']}")
+        lines.append(f"Model: {report['model'] or '(empty)'}  Version: {report.get('version', '-')}")
         lines.append(f"{'Component':<20} {'Version':<12} {'Offset':>12} {'Bytes':>12} {'GZIP':>12}")
         for component in report['components']:
             gzip_status = component.get('gzip', {}).get('status', '-')
@@ -467,6 +486,12 @@ def summary(report: Record) -> str:
     reprogramming = report.get('reprogramming', {}).get('binaries', [])
     if reprogramming:
         lines.append(f"Reprogramming: update indicators in {len(reprogramming)} binaries (candidate)")
+    bootsig = report.get('bootsig')
+    if bootsig:
+        lines.append(f"BootSig: {len(bootsig['records'])} [length+MD5] records (candidate manifest, not an RSA signature)")
+        for record in bootsig['records']:
+            source = record['source'] or 'source not found in this sample'
+            lines.append(f"  len {record['length']:,} md5 {record['md5']} -> {source}")
     for warning in report['warnings']:
         lines.append('NOTE: ' + warning)
     return '\n'.join(lines) + '\n'
@@ -492,6 +517,9 @@ def write_reports(folder: Path, report: Record) -> None:
     if boot and 'boot_environment' in boot:
         (folder / 'boot_environment.json').write_text(
             json.dumps(boot['boot_environment'], indent=2) + '\n', encoding='utf-8')
+    if 'bootsig' in report:
+        (folder / 'bootsig.json').write_text(
+            json.dumps(report['bootsig'], indent=2) + '\n', encoding='utf-8')
     text = summary(report)
     (folder / 'summary.txt').write_text(text, encoding='utf-8')
     print(text, end='')
@@ -507,7 +535,8 @@ def process_firmware(path: Path, output: Path) -> None:
     # A zero-length mapping spans the whole firmware without copying it into a bytes object.
     with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
         report = inspect(data, path.name, MAX_DECOMPRESSED_BYTES, folder)
-        mapping = header_map(data[:PAYLOAD_OFFSET], report['profile'] != 'unknown')
+        payload_end = report.get('layout', {}).get('payload_offset', PAYLOAD_OFFSET)
+        mapping = header_map(data[:payload_end], report['profile'] != 'unknown')
     analysis_dir = folder / 'analysis'
     (analysis_dir / 'header_map.txt').write_text(mapping, encoding='utf-8')
     write_reports(analysis_dir, report)

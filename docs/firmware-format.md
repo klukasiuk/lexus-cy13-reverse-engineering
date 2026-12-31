@@ -17,6 +17,8 @@ This is a reverse-engineered layout for one sample, not the official KWI specifi
 
 The supplied update notes concern European Display Audio configurations, not all CY13/15CY units. Filename and internal model ID differ; compatibility should not be inferred from naming alone.
 
+A second LHDAEU version, `13LHDAEU-CC00` (`LE.23.92`), has since been compared against this sample. The two share the layout exactly and differ only in per-version values, which **confirmed several fields that a single sample left unknown** (noted below). CC00's model field is empty (model length 4, all zero) and its component order differs (`Boot` first), so the analyzer's `lexus-cy13-observed-v1` profile now derives the table and descriptor offsets from the marker and model length — rather than hardcoding them — and accepts the whole LHDAEU family.
+
 ## Observed layout
 
 **Confirmed** means directly verified in this sample. **Inferred** means a value fits the proposed interpretation. **Unknown** means the bytes are recorded but their purpose remains open. These labels apply to field meanings, not firmware authenticity.
@@ -25,7 +27,7 @@ The analyzer records confidence in `header_map.txt`, `component_prefixes.json` a
 
 | Offset | Interpretation in this sample | Confidence |
 | --- | --- | --- |
-| `0x0000` | Big-endian 32-bit value `0x15F1` (relationship to table observed; official semantics unknown) | Unknown |
+| `0x0000` | Big-endian pointer to `FF FF 00 00`, four bytes before the component table. Its value tracks the model length (`0x15F1` here; `0x15E8` in `CC00`, whose model is 9 bytes shorter) | Confirmed |
 | `0x0004` | Big-endian 32-bit value equal to file length | Confirmed |
 | `0x0008` | Big-endian 32-bit model-string length | Confirmed |
 | `0x000C` | ASCII model identifier | Confirmed |
@@ -34,14 +36,14 @@ The analyzer records confidence in `header_map.txt`, `component_prefixes.json` a
 | `0x0021` | Big-endian words 4 and 0, purpose unknown | Unknown |
 | `0x0029` | Big-endian 32, possible width of the following string | Inferred |
 | `0x002D` | `LDA` followed by 29 zero bytes | Unknown |
-| `0x004D` | Seven candidate big-endian words (4, 0, 0, 0x4041, 0, 0, 0). Meaning unknown | Unknown |
+| `0x004D` | Seven candidate big-endian words; the fourth is a **BCD-packed version** (`0x4041` = 40.41 here; `0x2392` = 23.92 in `CC00`, matching each build's `LE.xx.yy`). The rest are 0 | Confirmed (version word) |
 | `0x0069` | Big-endian 4096 matches the following region's size | Inferred |
 | `0x006D` | `TEST` followed by 4,092 zero bytes | Unknown |
 | `0x106D` | Big-endian 12 matches the component count | Inferred |
 | `0x1071` | Twelve big-endian words matching absolute descriptor offsets | Inferred |
 | `0x10A1` | Twelve 92-byte component descriptors | Confirmed |
 | `0x14F1` | 256 repetitions of `F0`, purpose unknown | Unknown |
-| `0x15F1` | `FF FF 00 00` at the location indicated by the first word | Unknown |
+| `0x15F1` | `FF FF 00 00`, the four bytes the first word points to, immediately before the table | Confirmed |
 | `0x15F5` | Component table; twelve pairs of LE uint32 (stored length, payload-relative offset) | Confirmed |
 | `0x1655` | 144 zero bytes, purpose unknown | Unknown |
 | `0x16E5` | Component-payload base | Confirmed |
@@ -61,11 +63,11 @@ The index values follow `0x10A1 + 92 × component index`. All twelve records sha
 | `+0x38` | 4 | Big-endian 32, likely version field width | Inferred |
 | `+0x3C` | 32 | ASCII version with zero fill | Confirmed |
 
-The block at `0x21` and all 12 component descriptors share the same first 56 bytes apart from the name slot. The words before the slot are 4, 0 and 32. The words after it are 4, 0 and 0. This supports a shared layout for the `LDA` and component names. The next word differs (`0x4041` versus 32), so the version layout cannot be assumed for `LDA`. None of the constant words distinguishes component type, size or compression in this sample.
+The block at `0x21` and all 12 component descriptors share the same first 56 bytes apart from the name slot. The words before the slot are 4, 0 and 32. The words after it are 4, 0 and 0. This supports a shared layout for the `LDA` and component names. The `LDA` and `TEST` markers appear in both versions at the model-shifted offsets, so they are structural, not version content. The word that differs for `LDA` is the BCD version (`0x4041` / `0x2392`), not a field width. None of the constant words distinguishes component type, size or compression.
 
 The earlier map started at `0x10AC`. That byte is the final `0x20` of the apparent name width. ASCII whitespace trimming hid the misalignment. The first name begins at `0x10AD`.
 
-The table ranges are contiguous and cover the sample through EOF. The 12-byte prefixes inside the payload are separate from these header descriptors.
+The table ranges are contiguous and cover the sample through EOF. The 12-byte prefixes inside the payload are separate from these header descriptors. The component **set** is fixed (the same twelve names), but the **order** is version-specific: `CC00` places `Boot` first, where `CC83` places it second-to-last. Each descriptor's name pairs with the table row at the same index, so the analyzer reads the order from the descriptors rather than assuming it.
 
 ## Component table
 
@@ -107,7 +109,7 @@ The analyzer writes `component_prefixes.json` with absolute file offsets and raw
 
 Each 12-byte record contains three little-endian words. The first two describe a component-relative start and length. The resulting segments cover the payload without gaps or overlaps. The component-relative start and size are **confirmed** by contiguous coverage in this sample.
 
-The third word is **not an integrity check**. Across all six segment records in `SH Base`, `Boot` and `BootSig` it matches neither CRC32 variant (`zlib.crc32` and `crc32 ^ 0xFFFFFFFF`) nor Adler32, byte sum or segment length computed over the segment bytes. Its values are round and mostly `0x10000`-aligned (`SH Base` `0x100000`; `Boot` `0x10000`, `0x80000`, `0xA0000`; `BootSig` `0x3FFE0`, `0x7F0000`), which is **inferred** to be a load or flash-target address rather than a checksum. This interpretation rests on one sample; confirm it against another version before relying on it.
+The third word is **not an integrity check**. Across all six segment records in `SH Base`, `Boot` and `BootSig` it matches neither CRC32 variant (`zlib.crc32` and `crc32 ^ 0xFFFFFFFF`) nor Adler32, byte sum or segment length computed over the segment bytes. Its values are round and mostly `0x10000`-aligned (`SH Base` `0x100000`; `Boot` `0x10000`, `0x80000`, `0xA0000`; `BootSig` `0x3FFE0`, `0x7F0000`), which reads as a load or flash-target address rather than a checksum. The second version supports this: in `CC00` the `Boot` third-words (`0x10000`, `0x80000`, `0xA0000`) and the `BootSig` third-words (`0x3FFE0`, `0x7F0000`) are **identical** to `CC83`, even though component sizes and order differ — exactly what fixed addresses would do, and not what sizes would do.
 
 Each middleware record has a leading byte of **unknown** purpose (always zero) and a **confirmed** ASCII path beginning with `./` followed by zero fill. Their purpose is unknown. The 19 paths differ from the four TAR entries. The GZIP stream starts at absolute offset `0xDF181`. Its archive contains three directories and `./opt/ftl/boot/RTFM_SH4A_MA100_2nd.bin`. The analyzer retains both the original component and the decoded TAR.
 
@@ -135,13 +137,38 @@ The analyzer scans the unverified decoded bytes for TAR headers with valid heade
 
 Only these two preceding members have nonzero bytes in their declared padding. Of 680 regular members starting with GZIP magic, 679 passed single-stream validation. `JOHAB.gz` is incomplete at its declared length of 124,176 bytes. A separate in-memory check including the next ten bytes reached a GZIP data-check failure.
 
-The alignment changes account for the 32-byte discrepancy modulo 512. They do not prove that 32 bytes were inserted or identify the original damaged compressed bytes. The internal inconsistencies rule out an outer trailer typo as the sole issue. Header checksums do not validate file contents. Compare an independent copy of the same version before attributing the cause.
+The analyzer records these two points as `surplus_regions` in the OS component's `unverified_tar_scan`, naming the member each shift follows and sampling the surplus bytes: 22 bytes (`9b1121578d6b…`) at the declared end of `./etc/pki/java/cacerts`, and 10 bytes (`ff025398…`) at the end of `./usr/share/i18n/charmaps/JOHAB.gz`.
+
+Deleting those 32 surplus bytes restores the exact stored ISIZE (95,907,840) but **not** the stored CRC32 (`f5cc9844`): removing them at the declared content-ends yields `ae8d1c55`, and at the following 512-byte boundaries `cfd722c9`. So the length discrepancy is fully explained by these 32 bytes, yet the decoded content still differs from the original elsewhere; the change is **not** a clean, reversible 32-byte insertion. The surplus bytes at `cacerts` are high-entropy and `JOHAB.gz` is a malformed GZIP, consistent with content corruption rather than a splice.
+
+The alignment changes account for the 32-byte discrepancy modulo 512 but do not identify the original bytes. The internal inconsistencies rule out an outer trailer typo as the sole issue. Header checksums do not validate file contents. Recovering the original requires an independent copy of the same version; do not attribute the cause from this sample alone.
+
+The anomaly is **build-specific, not inherent to the format**: the second LHDAEU version `13LHDAEU-CC00` (`LE.23.92`) has a GZIP-valid Operating System component (CRC and ISIZE both pass). So the mismatch is particular to the `CC83` / `LE.40.41` build, not something every LHDAEU OS image carries. (Separately, two independent copies of `CC83` itself are byte-identical, so within that build it is reproducible, not a dump artifact.)
 
 Run `python kwi_analyzer/kwi_analyzer.py` and inspect the OS component's `unverified_tar_scan` in `report.json`. The analyzer retains the original OS block as a binary file and discards the unverified decoded stream. Do not install this sample based on these results.
 
 ## Kernel integrity
 
 `./boot/uImage_T_LDA_EU_1M` is a legacy U-Boot uImage stored in the Kernel archive. Its header name is `Linux-2.6.35.7`, timestamp is `2016-05-30 22:32:31 UTC`, and declared payload is 1,841,092 bytes. Both the header and payload CRC32 match. These checks are not a digital signature or proof of authenticity.
+
+## BootSig
+
+The `BootSig` component (88 bytes) is **not** an RSA signature — at 52 payload bytes it is far too small for one. Its payload parses as a small integrity manifest: records of a little-endian 32-bit length followed by a 16-byte (MD5-sized) digest, then a 12-byte trailer.
+
+| Record | Length | MD5 |
+| ---: | ---: | --- |
+| 1 | 141,140 | `8c4385a250ecaa22d8cd6222cd668ff6` |
+| 2 | 902,984 | `546dc31c111477c7de8be35598a7f52d` |
+
+Trailer: `05840408b06678b70200a7bf`.
+
+The analyzer (`kwi_analyzer/bootsig_analyzer.py`) hashes candidate ranges truncated to each record's length — over raw payloads, GZIP-decoded component data and the whole file — and found **no source** for either digest in this packaged sample. Record 2's length (902,984) is near the `SH Base` payload (903,032) but its MD5 does not match `SH Base` in any form tested.
+
+So `BootSig` records lengths and MD5 digests of data that is not reproducible from the packaged `.kwi` in raw or decoded form — most plausibly the SH-side images (the `RTFM_SH4A` binary referenced in `Middle ware`) as written to flash, in a decrypted or relocated layout this container does not carry. This mirrors the [OS integrity anomaly](#operating-system-integrity-anomaly): the image embeds integrity references to a form of the data we do not have. Confirming coverage needs the SH-side flash image or another firmware version.
+
+The second version behaves the same way with **version-specific values**: `13LHDAEU-CC00` has records of length 140,264 and 912,776 with different MD5s, still unmatched by any component. The second length tracks each build's `SH Base` payload closely (`CC00` 912,776 vs `SH Base` 912,848; `CC83` 902,984 vs 903,032), reinforcing that `BootSig` is a per-build manifest over the SH-side images. The 16-byte digests and the `BootSig` name do not by themselves fix MD5 as the only algorithm or prove which region each covers.
+
+Run `python kwi_analyzer/kwi_analyzer.py` and inspect `analysis/bootsig.json`.
 
 ## Boot environment
 

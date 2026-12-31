@@ -4,9 +4,11 @@ Reverse engineering the 2013 Lexus Display Audio firmware. The goal is to unders
 
 **Status**
 
-Two versions of the 2013 `13LHDAEU` Display Audio firmware are analyzed in depth — `CC83` (`LE.40.41`) and `CC00` (`LE.23.92`) — and this family's KWI container is mapped end to end. Comparing the two versions resolved the remaining header unknowns (see [the container format](docs/firmware-format.md)). No hardware access or working CarPlay receiver yet.
+Two versions of the 2013 `13LHDAEU` Display Audio firmware are analyzed in depth — `CC83` (`LE.40.41`) and `CC00` (`LE.23.92`). Both are parsed end to end by the analyzer, and comparing them resolved the remaining header unknowns (see [the container format](docs/firmware-format.md)). `CC00` also decodes with a GZIP-valid Operating System, so it is the reference build for the root-filesystem analysis below, where `CC83` only unpacks partially. Beyond the container, the on-disk Linux system has now been mapped: [root filesystem](docs/rootfs-layout.md), [boot and init](docs/boot-and-init.md), and [accounts and authentication](docs/accounts-and-auth.md). No hardware access or working CarPlay receiver yet.
 
-Other Toyota/Lexus firmware uses different KWI containers (the `RPRO` family and `VD12105C`); those are out of scope here and noted only for context in [KWI container families](docs/kwi-versions.md).
+**A note on "KWI"**
+
+KWI is not a single standardized format. It is a family of vendor update containers whose layout varies considerably from one model, region and model-year to the next — in practice almost every KWI we have examined is built differently, and the year prefix does not predict which container a file uses. This project targets one specific container, the 2013 `LHDAEU`; other Toyota/Lexus firmware uses unrelated containers (the `RPRO` family and `VD12105C`) and is out of scope, noted only for context in [KWI container families](docs/kwi-versions.md). The analyzer therefore validates a strict `LHDAEU` profile and declines anything that does not match, rather than assuming a shared structure.
 
 ## Analyzer output
 
@@ -29,6 +31,15 @@ kwi_output/<firmware>_<timestamp>/
     |-- startup_scripts.json
     |-- service_dependencies.json
     |-- filesystem_mounts.json
+    |-- boot_environment.json  U-Boot environment variables
+    |-- rootfs.json            OS filesystem summary and privilege surface
+    |-- rootfs_manifest.jsonl  Full per-entry rootfs manifest
+    |-- boot_init.json         Init system, runlevels, gettys, sshd status
+    |-- accounts_auth.json     Accounts, shadow status, sshd/PAM posture
+    |-- reprogramming.json     Updater (PROC_REPRO) indicators
+    |-- bootsig.json           BootSig [length][MD5] manifest
+    |-- carplay.json           Apple-integration / USB-role inventory
+    |-- hmi_plugin.json        HMI dynamic-load / plugin-hook inventory
     |-- report.json
     |-- summary.txt
     |-- header_map.txt
@@ -63,19 +74,19 @@ It prints PASS or FAIL for the container layout, each component's GZIP CRC32 and
 | Likely SoC | Renesas R8A7740 (R-Mobile A1) |
 | Likely GPU | PowerVR SGX540 |
 
-A second version, `13LHDAEU-CC00` (`LE.23.92`), is also analyzed. The two share this container exactly and differ only in per-version values; comparing them confirmed the header fields below.
+A second version, `13LHDAEU-CC00` (`LE.23.92`), is also analyzed. The two share this container exactly and differ only in per-version values; comparing them confirmed the header fields, and `CC00`'s valid OS component makes it the reference for the filesystem work.
 
 The hardware identification comes from driver metadata. It still needs physical verification.
 
 ## KWI container
 
-The [component table](docs/firmware-format.md) starts at `0x15F5`. Each entry stores a length and an offset relative to `0x16E5`. All 12 ranges match this sample.
+The [component table](docs/firmware-format.md) is a fixed run of twelve descriptors; the analyzer derives the table and payload offsets per version from the marker and model-ID length, so both `CC83` and `CC00` parse from the same profile. All 12 component ranges match in both samples.
 
 | Component | Stored bytes | Observation |
 | --- | ---: | --- |
 | SH Base | 903,056 | Binary component |
 | Middleware | 971,076 | 19 path records followed by GZIP/TAR |
-| Operating System | 38,462,427 | GZIP integrity mismatch |
+| Operating System | 38,462,427 | GZIP integrity mismatch (CC83); valid on CC00 |
 | Kernel | 1,829,692 | GZIP/TAR, U-Boot uImage |
 | Device Driver | 15,307,040 | GZIP/TAR |
 | Navigation | 157 | GZIP/TAR containing directories only |
@@ -88,35 +99,38 @@ The [component table](docs/firmware-format.md) starts at `0x15F5`. Each entry st
 
 Both kernel CRCs match. Eight of nine GZIP streams pass validation.
 
-**The OS component fails CRC and size checks.** It decodes to 32 bytes more than declared, localized to two alignment shifts (+22 and +10 bytes) at `cacerts` and `JOHAB.gz`. The cause is unknown but **build-specific** — the `CC00` version's OS is GZIP-valid. Treat recovered `CC83` OS files as unverified.
+**The OS component fails CRC and size checks on `CC83`.** It decodes to 32 bytes more than declared, localized to two alignment shifts (+22 and +10 bytes) at `cacerts` and `JOHAB.gz`. The cause is unknown but **build-specific** — the `CC00` version's OS is GZIP-valid. Treat recovered `CC83` OS files as unverified.
 
-## System and graphics
+## Operating system
 
-- Linux 2.6.35.7 with BusyBox, glibc and SysV startup scripts.
+The Operating System component unpacks to a standard FHS Linux root filesystem — a **Fedora-derived userland on a BusyBox base** (7,013 entries; see [root filesystem layout](docs/rootfs-layout.md)). Notable points:
+
+- **Privilege surface is minimal**: no setuid or setgid binaries anywhere, everything owned `root:root`, one benign world-writable directory.
+- **Vendor hardware** sits behind eight static character device nodes under `lib/udev/devices/` — including `flash` (direct flash) and `mem_dev`, each backed by a vendor kernel driver (see [kernel drivers](docs/kernel-drivers.md)).
+- Writable state directories (`tmp`, `var`, `home`, `media`, `mnt`) are real directories on the active rootfs.
+
+### Boot and init
+
+Init is **Upstart with SysV-rc compatibility**, default **runlevel 3**; the head-unit stack starts via the vendor `ften13pf` service (see [boot and init](docs/boot-and-init.md)). The only interactive-shell surface is the **serial console** on `ttySC2`, and only when the boot configuration makes it the primary console; the VGA gettys are disabled and single-user mode is gated by `sulogin`.
+
+### Graphics and media
+
 - `PROC_HMI` links to EGL, OpenGL ES 1.x and OpenVG.
 - The firmware includes UIEvolution's UIEngine. Its role in the main UI is unclear.
 - 266 of 267 MUI screen files suggest an 800 x 480 display.
 - 59 [MRA archives](docs/gui-resources.md) contain 4,944 PNGs, 734 MCA, 25 MCM and 20 MCT files.
+- `PROC_MMP` uses GStreamer 0.10 and a proprietary display sink; OpenMAX lists a Renesas H.264 decoder, and the sink accepts NV12 video. `PROC_AUDIO` and `PROC_MMP` use ALSA.
 
-See the [startup sequence](docs/startup-sequence.md), [system processes](docs/system-processes.md) and [shared libraries](docs/shared-libraries.md).
+See the [startup sequence](docs/startup-sequence.md), [system processes](docs/system-processes.md) and [shared libraries](docs/shared-libraries.md). Playback latency, display ownership and audio routing still need hardware tests.
 
-## Media pipeline
+## Accounts, access and networking
 
-- `PROC_MMP` uses GStreamer 0.10 and a proprietary display sink.
-- OpenMAX configuration lists a Renesas H.264 decoder.
-- The display sink accepts NV12 video.
-- `PROC_AUDIO` and `PROC_MMP` use ALSA for playback and capture.
+- The only UID-0 account is `root`, and it carries a **settable MD5-crypt (`$1$`) password hash** — the only non-locked account, and weak enough to be crackable offline. Every other account is locked. See [accounts and authentication](docs/accounts-and-auth.md).
+- `sshd` (OpenSSH 5.4p1) is present but has **stop links in all seven runlevels and no start link** — it is deliberately disabled, not merely omitted.
+- If `sshd` were started its config would allow root password login (and even empty passwords); PAM carries `nullok`; private SSH host keys are baked into the image (shared across units); a `vsftpd` with anonymous access is configured but dormant.
+- DHCP is configured for `usb0`, `usb1` and `wlan0` with automatic startup disabled; USB Ethernet drivers are present (port support unverified).
 
-Playback latency, display ownership and audio routing still need hardware tests.
-
-## Connectivity and authorized development access
-
-- The OS includes OpenSSH 5.4p1 and SFTP.
-- Runlevel 3 is the default. All seven runlevels have SSH stop links.
-- DHCP is configured for `usb0`, `usb1` and `wlan0`. Automatic startup is disabled.
-- USB Ethernet drivers are present. Port support and connectivity remain unverified.
-
-See [SSH and networking](docs/ssh-and-networking.md) and [kernel drivers](docs/kernel-drivers.md).
+As the image ships there is no remote, unauthenticated way in. The realistic first foothold is the serial console, and the root MD5 hash is the highest-value lead. See [SSH and networking](docs/ssh-and-networking.md) and [kernel drivers](docs/kernel-drivers.md).
 
 ## Firmware update
 
@@ -126,18 +140,24 @@ See [firmware update](docs/firmware-update.md). Signature coverage and `BootSig`
 
 ## Apple integration / CarPlay feasibility
 
-The firmware includes iPod support, `KdvIpdCt.ko` and `libipd_ct.so`. These files alone cannot confirm CarPlay compatibility.
+Assessed in depth in [CarPlay feasibility](docs/carplay-feasibility.md), backed by `analysis/carplay.json` and `analysis/hmi_plugin.json`:
 
-The scan found no recognizable CarPlay, iAP2 or AirPlay strings. A native receiver and an external receiver both remain open research options.
+- **USB-host and the wired-CarPlay transport primitives are present** (host-controller strings; `cdc_ncm`, `asix`, `cdc_ether`, `snd-usb-audio` modules). No USB gadget/OTG.
+- **Apple support is iPod/iAP1 only** (`KdvIpdCt.ko`, `libipas_apc.so`); there is **no iAP2, CarPlay or AirPlay** anywhere in the image — the stack is absent, not merely disabled.
+- The HMI exposes **no application-plugin hook** (tool-backed, identical on both versions): the only dynamic-plugin system present is GStreamer in the media process.
+
+So a native receiver would mean adding the whole CarPlay stack as a userspace payload, gated on two unsolved blockers — **a shell on the unit** (root) and **Apple MFi credentials** — neither of which is firmware signing (there is no secure boot). An external receiver remains open, pending a check of the video-input, AUX-audio and control-bus surface.
 
 ## Roadmap
 
 - [x] Map the KWI container and verify component boundaries.
 - [x] Inventory files, libraries and drivers.
 - [x] Compare firmware copies and investigate the OS mismatch.
-- [ ] Trace startup, graphics, audio and input.
+- [x] Map the operating system: root filesystem, boot/init flow, accounts and auth.
+- [x] First-pass CarPlay feasibility: stack presence, USB role, HMI plugin hooks.
+- [ ] Trace graphics, audio and input paths (for the external-receiver option).
+- [ ] Investigate root/shell access (serial console, root password hash, boot paths).
 - [ ] Verify findings on a spare unit.
-- [ ] Assess CarPlay feasibility.
 
 See the [project roadmap](TODO.md) and [analyzer checklist](kwi_analyzer/TODO.md).
 

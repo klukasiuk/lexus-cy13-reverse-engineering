@@ -39,6 +39,9 @@ if __package__:
     from .bootsig_analyzer import analyze_bootsig
     from .carplay_analyzer import CarPlayAnalyzer
     from .hmi_plugin_analyzer import HmiPluginAnalyzer
+    from .rootfs_analyzer import RootfsAnalyzer
+    from .initflow_analyzer import InitFlowAnalyzer
+    from .credentials_analyzer import CredentialsAnalyzer
 else:
     from kwi_container import (Data, Record, MAGICS, COMPONENT_NAMES, PAYLOAD_OFFSET,
                                METADATA_OFFSET, TABLE_OFFSET, PREFIX_SIZE,
@@ -52,6 +55,9 @@ else:
     from bootsig_analyzer import analyze_bootsig
     from carplay_analyzer import CarPlayAnalyzer
     from hmi_plugin_analyzer import HmiPluginAnalyzer
+    from rootfs_analyzer import RootfsAnalyzer
+    from initflow_analyzer import InitFlowAnalyzer
+    from credentials_analyzer import CredentialsAnalyzer
 
 VERSION = '0.1.0'
 # Payload decode formats. The KWI container layout lives in kwi_container.
@@ -337,7 +343,9 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
 
 def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int, folder: Path,
                       startup: StartupAnalyzer, elf: ElfAnalyzer, update: UpdateAnalyzer,
-                      carplay: CarPlayAnalyzer, hmi: HmiPluginAnalyzer) -> Record:
+                      carplay: CarPlayAnalyzer, hmi: HmiPluginAnalyzer,
+                      rootfs: RootfsAnalyzer, initflow: InitFlowAnalyzer,
+                      creds: CredentialsAnalyzer) -> Record:
     # Share the recovered ELF bytes with the ELF, update, CarPlay and HMI observers.
     def elf_observer(entry: Record, elf_data: bytes) -> None:
         elf.observe(entry, elf_data)
@@ -376,6 +384,11 @@ def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int
                 component['unverified_tar_scan'] = inspect_damaged_tar(decoded, inventory)
         else:
             return component
+        if row['name'] == 'Operating System':
+            # Map the rootfs, boot/init flow and account posture from the decoded tar.
+            rootfs.scan_os_tar(decoded)
+            initflow.scan_os_tar(decoded)
+            creds.scan_os_tar(decoded)
         component['inventory'] = {'file': path.name, 'entries': inventory.count}
     return component
 
@@ -433,10 +446,13 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     update = UpdateAnalyzer()
     carplay = CarPlayAnalyzer()
     hmi = HmiPluginAnalyzer()
+    rootfs = RootfsAnalyzer()
+    initflow = InitFlowAnalyzer()
+    creds = CredentialsAnalyzer()
     for row in profile['components']:
         # Keep small outputs in memory and spill larger ones to disk until validated.
         with tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as decoded:
-            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf, update, carplay, hmi)
+            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf, update, carplay, hmi, rootfs, initflow, creds)
             component['extracted_file'] = export_component(data, component, decoded, extract_dir)
             if row['name'] == 'GUI' and component.get('tar', {}).get('status') == 'parsed':
                 mra = analyze_mra(decoded, analysis_dir / 'mra')
@@ -468,6 +484,12 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     report['carplay'] = carplay.verdict()
     hmi.write(analysis_dir)
     report['hmi_plugin'] = hmi.verdict()
+    rootfs.write(analysis_dir)
+    report['rootfs'] = rootfs.verdict()
+    initflow.write(analysis_dir)
+    report['boot_init'] = initflow.verdict()
+    creds.write(analysis_dir)
+    report['accounts_auth'] = creds.verdict()
     return report
 
 
@@ -511,6 +533,23 @@ def summary(report: Record) -> str:
                      "plugin-vocab={plugin_vocab_present}(hmi={plugin_vocab_in_hmi}) "
                      "launcher={app_launcher_present} removable={removable_media_load_candidate} "
                      "script={script_engine_present} (candidate)".format(**hmi_v))
+    rootfs_v = report.get('rootfs')
+    if rootfs_v:
+        lines.append("Rootfs: {total_entries} entries, setuid={setuid_count} setgid={setgid_count} "
+                     "world-writable={world_writable_count} devnodes={device_node_count} "
+                     "busybox={busybox_based} (observed)".format(**rootfs_v))
+    boot_v = report.get('boot_init')
+    if boot_v:
+        lines.append("Boot/init: {init_system}, default runlevel {default_runlevel}; "
+                     "sshd-autostart={sshd_autostart} serial-getty-conditional={serial_getty_conditional} "
+                     "vga-getty={vga_getty_active} single-user-password={single_user_requires_password}"
+                     .format(**boot_v))
+    auth_v = report.get('accounts_auth')
+    if auth_v:
+        lines.append("Accounts: uid0={uid0_accounts} settable-hash={accounts_with_settable_hash} "
+                     "empty={empty_password_accounts}; sshd root={sshd_permit_root_login} "
+                     "passwd-auth={sshd_password_auth} empty-ok={sshd_permit_empty_passwords} "
+                     "authkeys={authorized_keys_present} (observed)".format(**auth_v))
     bootsig = report.get('bootsig')
     if bootsig:
         lines.append(f"BootSig: {len(bootsig['records'])} [length+MD5] records (candidate manifest, not an RSA signature)")

@@ -37,6 +37,8 @@ if __package__:
     from .update_analyzer import UpdateAnalyzer
     from .boot_analyzer import scan_boot_environment
     from .bootsig_analyzer import analyze_bootsig
+    from .carplay_analyzer import CarPlayAnalyzer
+    from .hmi_plugin_analyzer import HmiPluginAnalyzer
 else:
     from kwi_container import (Data, Record, MAGICS, COMPONENT_NAMES, PAYLOAD_OFFSET,
                                METADATA_OFFSET, TABLE_OFFSET, PREFIX_SIZE,
@@ -48,6 +50,8 @@ else:
     from update_analyzer import UpdateAnalyzer
     from boot_analyzer import scan_boot_environment
     from bootsig_analyzer import analyze_bootsig
+    from carplay_analyzer import CarPlayAnalyzer
+    from hmi_plugin_analyzer import HmiPluginAnalyzer
 
 VERSION = '0.1.0'
 # Payload decode formats. The KWI container layout lives in kwi_container.
@@ -332,11 +336,14 @@ def inspect_damaged_tar(decoded: BinaryIO, inventory: Inventory | None = None) -
 
 
 def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int, folder: Path,
-                      startup: StartupAnalyzer, elf: ElfAnalyzer, update: UpdateAnalyzer) -> Record:
-    # Share the recovered ELF bytes with both the ELF and the update observers.
+                      startup: StartupAnalyzer, elf: ElfAnalyzer, update: UpdateAnalyzer,
+                      carplay: CarPlayAnalyzer, hmi: HmiPluginAnalyzer) -> Record:
+    # Share the recovered ELF bytes with the ELF, update, CarPlay and HMI observers.
     def elf_observer(entry: Record, elf_data: bytes) -> None:
         elf.observe(entry, elf_data)
         update.observe(entry, elf_data)
+        carplay.observe(entry, elf_data)
+        hmi.observe(entry, elf_data)
 
     start = row['offset']
     end = start + row['stored_size']
@@ -360,6 +367,8 @@ def analyze_component(data: Data, row: Record, decoded: BinaryIO, max_bytes: int
         if valid:
             with Inventory(path, row['name'], integrity, startup.observe, elf_observer) as inventory:
                 component['tar'] = inspect_tar(decoded, inventory=inventory)
+            if row['name'] == 'Kernel':
+                carplay.scan_kernel_tar(decoded)
         elif (row['name'] == 'Operating System' and 'crc_ok' in component['gzip']
               and component['gzip']['decompressed_size']):
             # Only inspect streams that reached a trailer. Never treat these as verified exports.
@@ -422,10 +431,12 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     startup = StartupAnalyzer()
     elf = ElfAnalyzer()
     update = UpdateAnalyzer()
+    carplay = CarPlayAnalyzer()
+    hmi = HmiPluginAnalyzer()
     for row in profile['components']:
         # Keep small outputs in memory and spill larger ones to disk until validated.
         with tempfile.SpooledTemporaryFile(max_size=CHUNK_BYTES) as decoded:
-            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf, update)
+            component = analyze_component(data, row, decoded, max_bytes, inventory_dir, startup, elf, update, carplay, hmi)
             component['extracted_file'] = export_component(data, component, decoded, extract_dir)
             if row['name'] == 'GUI' and component.get('tar', {}).get('status') == 'parsed':
                 mra = analyze_mra(decoded, analysis_dir / 'mra')
@@ -453,6 +464,10 @@ def inspect(data: Data, filename: str, max_bytes: int, run_dir: Path) -> Record:
     bootsig = analyze_bootsig(data, report['components'])
     if bootsig is not None:
         report['bootsig'] = bootsig
+    carplay.write(analysis_dir)
+    report['carplay'] = carplay.verdict()
+    hmi.write(analysis_dir)
+    report['hmi_plugin'] = hmi.verdict()
     return report
 
 
@@ -486,6 +501,16 @@ def summary(report: Record) -> str:
     reprogramming = report.get('reprogramming', {}).get('binaries', [])
     if reprogramming:
         lines.append(f"Reprogramming: update indicators in {len(reprogramming)} binaries (candidate)")
+    verdict = report.get('carplay')
+    if verdict:
+        lines.append("CarPlay: USB-host={usb_host_capable} iPod={ipod_support} iAP2={iap2} "
+                     "CarPlay={carplay} AirPlay={airplay} (candidate)".format(**verdict))
+    hmi_v = report.get('hmi_plugin')
+    if hmi_v:
+        lines.append("HMI plugin: dynload={dynamic_loading_present}(hmi={dynamic_loading_in_hmi}) "
+                     "plugin-vocab={plugin_vocab_present}(hmi={plugin_vocab_in_hmi}) "
+                     "launcher={app_launcher_present} removable={removable_media_load_candidate} "
+                     "script={script_engine_present} (candidate)".format(**hmi_v))
     bootsig = report.get('bootsig')
     if bootsig:
         lines.append(f"BootSig: {len(bootsig['records'])} [length+MD5] records (candidate manifest, not an RSA signature)")

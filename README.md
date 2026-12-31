@@ -36,6 +36,16 @@ kwi_output/<firmware>_<timestamp>/
 
 Start with `analysis/summary.txt`. Paths in `report.json` are relative to `analysis/`.
 
+## Verifying a file
+
+For a quick integrity check without the full analysis, run:
+
+```sh
+python kwi_analyzer/kwi_verify.py
+```
+
+It prints PASS or FAIL for the container layout, each component's GZIP CRC32 and ISIZE, and the kernel uImage CRCs, and exits non-zero if any check fails. This checks internal consistency only, not authenticity: it does not verify the RSA-PSS signature the device updater checks, so a pass does not mean an image is genuine. The Operating System component is expected to FAIL here; see the [integrity anomaly](docs/firmware-format.md#operating-system-integrity-anomaly).
+
 ## Firmware under investigation
 
 | Field | Observation |
